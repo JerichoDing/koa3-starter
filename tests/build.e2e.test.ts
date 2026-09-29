@@ -4,12 +4,13 @@ import { access, mkdir, mkdtemp, readFile, rmdir, writeFile } from 'node:fs/prom
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { createTestDatabase } from './helpers/database';
 
 const project = path.resolve('.');
 const directory = path.join(project, 'artifacts/e2e/build');
 const compiledEntry = path.join(project, 'dist/app/index.js');
 const rerun =
-  'pnpm exec tsc && pnpm exec tsc-alias && pnpm exec vitest run tests/build.e2e.test.ts';
+  'pnpm compile && pnpm exec vitest run tests/build.e2e.test.ts';
 const results: { id: string; name: string; passed: boolean; error?: string }[] = [];
 const exchanges: unknown[] = [];
 const processes: {
@@ -56,13 +57,14 @@ async function within<T>(promise: Promise<T>, description: string, timeout = 15_
 async function withCompiledServer(
   id: string,
   environment: string,
-  run: (url: string) => Promise<void>
+  run: (url: string) => Promise<void>,
+  databaseEnvironment: Record<string, string> = {}
 ) {
   try {
     await access(compiledEntry);
   } catch {
     throw new Error(
-      '缺少 dist/app/index.js；请先运行 pnpm exec tsc && pnpm exec tsc-alias，再执行定向 E2E。'
+      '缺少 dist/app/index.js；请先运行 pnpm compile，再执行定向 E2E。'
     );
   }
   const workingDirectory = await mkdtemp(path.join(tmpdir(), 'koa-build-e2e-'));
@@ -74,6 +76,7 @@ async function withCompiledServer(
     PORT: '3000',
     ENV: environment,
     FORCE_COLOR: '0',
+    ...databaseEnvironment,
   };
   // 不继承测试 setup 的文档开关及 Node 预加载配置，真实核验默认配置和别名编译。
   for (const key of ['API_DOCS_ENABLED', 'NODE_OPTIONS', 'NODE_PATH', 'NO_COLOR']) delete env[key];
@@ -136,6 +139,20 @@ async function withCompiledServer(
   return record;
 }
 
+/** 只有访问真实数据首页的场景启动 MySQL，普通 API/文档产物验收不依赖 Docker。 */
+async function withCompiledDatabaseServer(
+  id: string,
+  environment: string,
+  run: (url: string) => Promise<void>
+) {
+  const database = await createTestDatabase(id);
+  try {
+    return await withCompiledServer(id, environment, run, database.env);
+  } finally {
+    await database.close();
+  }
+}
+
 /** 记录 HTTP 实际交换；大型本地资源保存长度与摘要，不把数 MB JS 写入报告。 */
 async function exchange(id: string, url: string, route: string, input?: unknown, asset = false) {
   const method = input === undefined ? 'GET' : 'POST';
@@ -175,7 +192,7 @@ function scenario(id: string, name: string, run: () => Promise<void>) {
       results.push({ id, name, passed: false, error: String(error) });
       throw error;
     }
-  }, 60_000);
+  }, 180_000);
 }
 
 describe('已编译 Node 服务端到端验收', () => {
@@ -184,13 +201,15 @@ describe('已编译 Node 服务端到端验收', () => {
     '开发构建通过纯 Node 完成文档、资源、转换、默认值和错误日志链路',
     async () => {
       const id = 'BUILD-001';
-      const record = await withCompiledServer(id, 'development', async (url) => {
+      const record = await withCompiledDatabaseServer(id, 'development', async (url) => {
         const specification = await exchange(id, url, '/openapi.json');
         expect(specification.status).toBe(200);
         expect(specification.body.openapi).toBe('3.1.0');
         expect(specification.body.code).toBeUndefined();
         expect(Object.keys(specification.body.paths).sort()).toEqual([
           '/',
+          '/api/todos',
+          '/api/todos/{id}',
           '/docs',
           '/health',
           '/openapi.json',
@@ -261,9 +280,29 @@ describe('已编译 Node 服务端到端验收', () => {
           data: { status: 'ok', timestamp: expect.any(String) },
         });
         expect(Number.isNaN(Date.parse(health.body.data.timestamp))).toBe(false);
+        const created = await exchange(id, url, '/api/todos', {
+          title: '编译产物 <SSR> & MySQL 中文',
+        });
+        expect(created.body).toMatchObject({
+          code: 0,
+          data: { title: '编译产物 <SSR> & MySQL 中文', completed: false },
+        });
         const home = await exchange(id, url, '/');
         expect(home.status).toBe(200);
-        expect(home.text).toBe('Hello World！ ');
+        expect(home.contentType).toContain('text/html');
+        expect(home.text).toContain('编译产物 &lt;SSR&gt; &amp; MySQL 中文');
+        expect(home.text).not.toMatch(/(?:src|href)="https?:/);
+        const pageAssets = [...home.text.matchAll(/(?:src|href)="(\/assets\/[^\"]+)"/g)].map(
+          (match) => match[1]
+        );
+        expect(pageAssets.some((asset) => asset.endsWith('.js'))).toBe(true);
+        expect(pageAssets.some((asset) => asset.endsWith('.css'))).toBe(true);
+        for (const asset of pageAssets) {
+          const resource = await exchange(id, url, asset, undefined, true);
+          expect(resource.status).toBe(200);
+          expect(resource.text.length).toBeGreaterThan(100);
+          expect(resource.contentType).toMatch(asset.endsWith('.css') ? /text\/css/ : /javascript/);
+        }
       });
       expect(record.stdout).toContain('[INFO]');
       expect(record.stdout).toContain('parseBody');
@@ -337,12 +376,12 @@ afterAll(async () => {
   await writeFile(
     path.join(directory, 'README.md'),
     '# 编译产物 E2E 验收工件\n\n' +
-      '先在项目根目录运行 `pnpm install --frozen-lockfile`。\n\n' +
+      '先在项目根目录运行 `pnpm install --frozen-lockfile`；BUILD-001 需要可用的 Docker，由测试管理独占 MySQL 容器。\n\n' +
       `定向重跑：\`${rerun}\`。开发结束运行 \`pnpm build\` 执行完整构建验收。\n\n` +
       '- `build-contract.json`：实际请求响应、场景断言结果、子进程 stdout/stderr；完整通过要求 `complete: true` 且所有 `results[].passed: true`。\n' +
       '- `BUILD-*.stdout.log` / `BUILD-*.stderr.log`：与 JSON 同源的分流日志。时间戳、耗时、临时端口、进程 ID 和绝对路径已规范化。\n' +
       '- 大型 Swagger JS/CSS 只记录响应状态、类型、字节数与 SHA-256；完整 OpenAPI 定义保留在请求响应记录内。\n\n' +
-      'BUILD-001 核验开发默认文档、本地资源、复杂转换/默认值/非法输入及日志；BUILD-002 核验生产默认隐藏文档、业务兼容和警告日志。\n\n' +
+      'BUILD-001 使用独占 MySQL 8.4 验证待办 SSR 和客户端资源，核验开发默认文档、复杂转换/默认值/非法输入及日志；BUILD-002 核验生产默认隐藏文档、业务兼容和警告日志。\n\n' +
       '子进程用纯 Node 加载已编译入口，清除预加载配置，在临时空目录启动并使用临时监听端口及固定测试 JWT_SECRET；不读取本地 .env，不访问正式服务。定向运行单个用例的 `complete` 为 false。\n'
   );
   const saved = JSON.parse(await readFile(filename, 'utf8'));

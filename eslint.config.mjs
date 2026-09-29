@@ -5,10 +5,11 @@ import prettierConfig from "eslint-config-prettier";
 
 export default [
   // 指定检查的文件类型
-  { files: ["**/*.{js,mjs,cjs,ts}"] },
+  { files: ["**/*.{js,mjs,cjs,ts,tsx}"] },
 
   // 配置全局变量环境 (Node.js)
   { languageOptions: { globals: globals.node } },
+  { files: ["src/web/**/*.{ts,tsx}"], languageOptions: { globals: globals.browser } },
 
   // 引入推荐配置
   pluginJs.configs.recommended, // JS 推荐配置

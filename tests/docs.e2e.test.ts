@@ -10,8 +10,10 @@ import { container, inject } from 'tsyringe';
 import { afterAll, describe, expect, it } from 'vitest';
 import z from 'zod';
 
-import { createApp } from '../src/app/index';
+import { createApp, disposeApp } from '../src/app/index';
 import { Controller, Route } from '../src/http/decorators';
+import { Database } from '../src/db/Database';
+import { createTestDatabase } from './helpers/database';
 
 const artifactDirectory = path.resolve('artifacts/e2e');
 const exchanges: unknown[] = [];
@@ -25,7 +27,7 @@ function normalize(value: unknown): unknown {
   );
 }
 
-function scenario(name: string, run: () => Promise<void>) {
+function scenario(name: string, run: () => Promise<void>, timeout = 30_000) {
   it(
     name,
     async () => {
@@ -37,7 +39,7 @@ function scenario(name: string, run: () => Promise<void>) {
         throw error;
       }
     },
-    30_000
+    timeout
   );
 }
 
@@ -169,11 +171,16 @@ describe('接口文档、注入与校验 E2E', () => {
     expect(document.code).toBeUndefined();
     expect(Object.keys(document.paths).sort()).toEqual([
       '/',
+      '/api/todos',
+      '/api/todos/{id}',
       '/docs',
       '/health',
       '/openapi.json',
       '/validate',
     ]);
+    expect(document.paths['/'].get.responses['200'].content['text/html'].schema).toMatchObject({
+      type: 'string',
+    });
     const operation = document.paths['/validate'].post;
     const input = operation.requestBody.content['application/json'].schema;
     expect(input.properties.ids.type).toBe('string');
@@ -245,8 +252,47 @@ describe('接口文档、注入与校验 E2E', () => {
     }
   );
 
-  scenario('DOC-003 首页精确文本、健康检查、未知路由及 HTTP 方法保持兼容', async () => {
-    expect((await exchange('get', '/')).text).toBe('Hello World！ ');
+  scenario('DOC-003 MySQL 待办经 SSR 输出且健康、未知路由及 HTTP 方法保持兼容', async () => {
+    const database = await createTestDatabase('docs-home');
+    const scope = container.createChildContainer();
+    scope.registerInstance(Database, new Database(database.config));
+    let homeApp: ReturnType<typeof createApp> | undefined;
+    try {
+      homeApp = createApp({ container: scope, docsEnabled: true });
+      const frontend = request(homeApp.callback());
+      const created = await frontend.post('/api/todos').send({ title: '文档契约 <SSR> & 中文' });
+      expect(created.body.code).toBe(0);
+      const completed = await frontend
+        .patch(`/api/todos/${created.body.data.id}`)
+        .send({ completed: true });
+      expect(completed.body).toMatchObject({ code: 0, data: { completed: true } });
+      const home = await frontend.get('/');
+      expect(home.status).toBe(200);
+      expect(home.type).toBe('text/html');
+      expect(home.text).toContain('文档契约 &lt;SSR&gt; &amp; 中文');
+      expect(home.text).toMatch(/<script\b[^>]*\bsrc="\/assets\/[^\"]+\.js"/);
+      expect(home.text).toContain('type="module"');
+      expect(home.text).not.toContain('Hello World！ ');
+      exchanges.push(normalize({
+        scenario: 'DOC-003',
+        method: 'get',
+        url: '/',
+        setup: { create: created.body, complete: completed.body },
+        status: home.status,
+        contentType: home.type,
+        response: home.text,
+      }));
+    } finally {
+      try {
+        if (homeApp) await disposeApp(homeApp);
+      } finally {
+        try {
+          await scope.dispose();
+        } finally {
+          await database.close();
+        }
+      }
+    }
     const health = await exchange('get', '/health');
     expect(health.body).toMatchObject({
       code: 0,
@@ -264,7 +310,7 @@ describe('接口文档、注入与校验 E2E', () => {
     const options = await exchange('options', '/health');
     expect(options.status).toBe(200);
     expect(options.headers.allow).toBe('HEAD, GET');
-  });
+  }, 180_000);
 
   scenario(
     'DOC-004 隔离容器保留方法 this 且路径、查询和请求体验证与文档一致',
@@ -447,7 +493,7 @@ afterAll(async () => {
   );
   await writeFile(
     path.join(artifactDirectory, 'README.md'),
-    '# E2E 验收工件\n\n在项目根目录运行 `pnpm install --frozen-lockfile`，然后运行 `pnpm test` 重建本目录。\n\n- `openapi.json`：实际 HTTP 返回的接口定义。\n- `http-contract.json`：请求、规范化响应、场景断言结果；完整验收要求 `complete` 和所有 `passed` 为 true。\n\n测试子进程使用临时端口及固定测试 JWT_SECRET，并隔离本地 .env；健康检查时间戳规范化为 `<timestamp>`。\n'
+    '# E2E 验收工件\n\n在项目根目录运行 `pnpm install --frozen-lockfile`，启用 Docker 后运行 `pnpm test` 重建本目录。\n\n- `openapi.json`：实际 HTTP 返回的接口定义。\n- `http-contract.json`：请求、规范化响应、场景断言结果；完整验收要求 `complete` 和所有 `passed` 为 true。\n\nDOC-003 使用独占 MySQL 8.4 验证数据经过 SSR 输出；定向执行该场景前先运行 `pnpm compile`。其余 DOC 场景不启动数据库。测试子进程使用临时端口及固定测试 JWT_SECRET，并隔离本地 .env；动态时间戳规范化为 `<timestamp>`。\n'
   );
   expect(
     JSON.parse(await readFile(path.join(artifactDirectory, 'openapi.json'), 'utf8'))
@@ -456,4 +502,5 @@ afterAll(async () => {
     JSON.parse(await readFile(path.join(artifactDirectory, 'http-contract.json'), 'utf8')).results
       .length
   ).toBeGreaterThan(0);
+  await disposeApp(app);
 });

@@ -1,5 +1,7 @@
 {
-  "watch": ["src"],
-  "ext": "ts",
-  "exec": "ts-node src/app.ts"
+  "watch": ["src", "scripts/dev.mjs", "vite.config.mts"],
+  "ignore": ["src/web/**"],
+  "ext": "ts,mjs,mts",
+  "signal": "SIGTERM",
+  "exec": "node -r ts-node/register -r tsconfig-paths/register scripts/dev.mjs"
 }

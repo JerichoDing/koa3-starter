@@ -1,9 +1,11 @@
-# Koa3 TypeScript Starter
+# Koa3 React SSR Full-stack Starter
 
-基于 **Koa3 + TypeScript + pnpm** 的个人后端起始模板。内置统一响应信封、Zod 校验、JWT/加密工具与 Vitest 测试，适合快速起手小项目或 API 服务。
+基于 **Koa 3 + React SSR + MySQL + TypeScript + pnpm** 的一体化全栈模板。Koa 在同一端口提供服务端渲染首页、API 和本地资源；Drizzle + mysql2 管理真实持久化，Vite 负责 React 开发热更新与生产构建。首页为无登录的共享待办示例，所有访问者可修改同一列表。
 
 ## ✨ 特性
 
+- **React SSR**：首屏包含数据库内容，浏览器 hydration 后执行待办增删改查
+- **MySQL 8.4**：Docker Compose 开发库、Drizzle 版本化迁移、每应用独立连接池
 - **TypeScript**：`Node16` 模块解析，严格模式
 - **路径别名**：`@/` 指向 `src/`（开发 `tsconfig-paths`，生产 `tsc-alias`）
 - **统一响应**：`ctx.ok` / `ctx.fail`，业务语义看 `body.code`，不依赖改 HTTP status
@@ -18,16 +20,16 @@
 
 ## 📋 环境要求
 
-- Node.js **≥ 20**（推荐 LTS）
-- [pnpm](https://pnpm.io/) **≥ 9**
+- Node.js **24 LTS 推荐**；支持 `^20.19.0 || >=22.12.0`
+- Docker Engine 与 Compose v2（开发 MySQL 与真实数据库 E2E）；浏览器验收需 Chromium
+- [pnpm](https://pnpm.io/) **10.16.0**（与 `packageManager` 一致）
 
 ## 🚀 快速开始
 
 ### 1. 获取项目
 
 ```bash
-git clone https://github.com/dreamk-cn/koa3-ts-starter.git my-project
-cd my-project
+git clone 
 ```
 
 也可直接 Fork / 下载 ZIP，再改 `package.json` 中的 `name`。
@@ -46,40 +48,48 @@ cp .env.example .env
 
 按需修改 `.env`。**启动前必须配置** `JWT_SECRET`（见下方 [环境变量](#-环境变量)）。
 
-### 4. 启动开发服务
+### 4. 启动数据库与开发服务
 
 ```bash
+pnpm db:up
+pnpm db:migrate
 pnpm dev
 ```
 
+Compose 使用 `.env` 的 `DB_PORT/DB_NAME/DB_USER/DB_PASS`，端口只绑定本机，数据保存在命名卷。若本机 3306 已被占用，先将 `.env` 的 `DB_PORT` 改为可用端口。`db:down` 停止容器但保留数据；修改已有卷的用户名、密码或数据库名不会重新初始化数据库，需要自行同步数据库账户及库。应用启动不自动迁移。
+
 默认地址：[http://127.0.0.1:3000](http://127.0.0.1:3000)
 
-使用 Bun 热更新（可选）：
-
-```bash
-pnpm dev-bun
-```
+打开默认地址即可看到待办页面；React/CSS 由 Vite 热更新，后端由 nodemon 重启。项目统一使用 Node 开发与生产运行。
 
 ### 5. 生产构建与运行
 
 ```bash
+pnpm exec playwright install chromium
 pnpm build
-pnpm start
+# 部署环境先配置目标数据库的 DB_*，再执行迁移和启动
+node dist/db/migrate.js
+ENV=production pnpm start
 ```
 
-`pnpm build` 编译并改写路径别名后，会执行完整 E2E，打印逐用例结果并生成 `artifacts/e2e/report.md`。编译或 E2E 失败都会使构建以非零状态结束；编译失败会明确标记“E2E 未执行”，不会展示旧报告为本次结果。
+生产环境需提供真实 `DB_*` 和 JWT 配置。部署目录保留 `package.json`、`pnpm-lock.yaml`、`dist/`、完整 `drizzle/`（SQL 与 `meta/`）及可选 `public/`，在该目录执行 `pnpm install --prod --frozen-lockfile` 安装运行依赖。构建不会把迁移复制到 `dist/`，`drizzle/` 必须与 `dist/` 同级；发布时在该目录执行 `node dist/db/migrate.js` 后启动。数据库故障不会阻止 HTTP 启动；首页返回可重试的 503 页面，待办 API 返回业务码 500，`/health` 继续只检查进程存活。
+
+`pnpm build` 依次编译后端、改写别名、检查前端类型、构建浏览器与 SSR 模块，再执行完整 E2E（需要 Docker 和 Chromium），打印逐用例结果并生成 `artifacts/e2e/report.md`。编译或 E2E 失败都会使构建以非零状态结束；编译失败会明确标记“E2E 未执行”，不会展示旧报告为本次结果。
 
 ## 📜 常用脚本
 
 
 | 命令                | 说明                         |
 | ----------------- | -------------------------- |
-| `pnpm dev`        | Nodemon + ts-node 开发模式     |
-| `pnpm dev-bun`    | Bun 热更新开发（需安装 Bun）         |
+| `pnpm dev`        | Node + Koa + Vite 同端口开发，React Fast Refresh |
+| `pnpm compile` | 仅准备后端和前端产物，不执行 E2E，不代表完整验收 |
+| `pnpm db:up` / `pnpm db:down` | 启停开发 MySQL，保留数据卷 |
+| `pnpm db:generate` | 根据表定义生成待提交的版本化迁移 |
+| `pnpm db:migrate` | 执行尚未应用的迁移（无需 JWT） |
 | `pnpm build`      | 编译、解析别名、全套 E2E 与逐项报告；失败阻断构建 |
 | `pnpm start`      | 运行编译后的 `dist/app.js`       |
 | `pnpm lint`       | ESLint 检查 `src/`           |
-| `pnpm format`     | Prettier 格式化 `src/**/*.ts` |
+| `pnpm format`     | Prettier 格式化 `src/**/*.{ts,tsx,css}` |
 | `pnpm test`       | 与 build 相同，先刷新 `dist/` 再执行全套 E2E |
 | `pnpm test:e2e`   | 直接运行 Vitest，可传文件及 `-t` 定向过滤；产物用例需最新 `dist/` |
 | `pnpm test:watch` | Vitest 监听模式；产物用例需先手动编译 |
@@ -98,6 +108,11 @@ pnpm start
 │   │   ├── responseHandler.ts  # 全局 catch、404 信封
 │   │   └── mapError.ts     # 未知错误 → 统一 body
 │   ├── config/             # 环境变量与配置
+│   ├── db/                 # 连接池、Drizzle 表定义与迁移命令
+│   ├── services/           # 待办持久化服务
+│   ├── shared/             # 前后端共享 DTO，不引用 Node 模块
+│   ├── ssr/                # 页面运行时、资源 manifest 与 HTML 文档
+│   ├── web/                # React 页面、客户端与 SSR 入口、CSS
 │   ├── errors/
 │   │   └── AppError.ts     # 可抛出的业务错误
 │   ├── http/
@@ -114,6 +129,10 @@ pnpm start
 │   │   ├── api.ts          # ApiBody、envelope 纯函数
 │   │   └── koa.d.ts        # Context 类型扩展
 │   └── utils/              # jwt、encryption、tree 等
+├── drizzle/                # 提交到 Git 的 SQL 迁移及元数据
+├── compose.yaml            # 本地 MySQL 8.4
+├── vite.config.mts         # 独立浏览器与 SSR 构建
+├── scripts/dev.mjs         # Koa + Vite 同端口开发入口
 ├── scripts/build.mjs       # 编译、E2E 与构建报告
 ├── tests/                  # HTTP、文档、日志、编译产物与构建流程 E2E
 ├── AGENTS.md               # 后续代码助手的项目开发约定
@@ -126,7 +145,7 @@ pnpm start
 
 ## 📦 API 响应约定
 
-业务 JSON 接口使用统一信封；首页返回明文，`/openapi.json` 直接返回 OpenAPI 文档：
+业务 JSON 接口使用统一信封；首页返回 React HTML，`/openapi.json` 直接返回 OpenAPI 文档：
 
 ```json
 {
@@ -186,12 +205,18 @@ const errBody = envelope.fail(500, '服务异常');
 
 | 方法     | 路径          | 说明                              |
 | ------ | ----------- | ------------------------------- |
-| `GET`  | `/`         | 明文 `Hello World`（示例，未走信封）       |
+| `GET`  | `/`         | React SSR 共享待办页面；数据库故障为 HTTP 503 |
+| `GET` | `/api/todos` | 全部待办，按创建时间及 ID 倒序 |
+| `POST` | `/api/todos` | `{ title }` 新建待办，返回记录 |
+| `PATCH` | `/api/todos/:id` | `{ title?, completed? }` 至少一项，返回更新记录 |
+| `DELETE` | `/api/todos/:id` | 删除待办，成功 `data: null` |
 | `GET`  | `/health`   | 健康检查，`ctx.ok` 返回状态与时间戳          |
 | `POST` | `/validate` | Zod 校验示例，见 `src/routes/home.ts` |
 | `GET`  | `/docs`     | Swagger UI，页面与静态资源均由本服务提供 |
 | `GET`  | `/openapi.json` | OpenAPI 3.1 原始 JSON，不包业务信封 |
 
+
+待办记录字段为 `id`、`title`、`completed`、`createdAt`、`updatedAt`。标题 trim 后长度 1–200；完成状态默认 false，时间为 UTC ISO 字符串。非法输入、记录不存在、数据库异常分别返回业务码 400、404、500。页面提供新增、编辑/取消、完成切换和删除确认；写入失败保留输入。首版无登录、用户隔离、筛选和分页。
 
 ### `/validate` 示例
 
@@ -213,7 +238,7 @@ const errBody = envelope.fail(500, '服务异常');
 
 `API_DOCS_ENABLED` 显式配置时只接受字符串 `true` 或 `false`。未配置时，`ENV=production` 默认关闭，其余环境默认开启。关闭后不注册文档入口及其静态资源路由；业务接口继续使用相同的控制器和校验定义。
 
-`@Controller` 标记控制器，`@Route` 同时声明 HTTP 路由、请求校验及文档定义。默认应用在 `src/routes/index.ts` 中显式注册 `[HealthController, HomeController]`；新增业务控制器必须加入注册列表，或通过 `createApp({ additionalControllers: [...] })` 传入。仅声明装饰器而未注册的类不会暴露为接口，也不会出现在文档中。
+`@Controller` 标记控制器，`@Route` 同时声明 HTTP 路由、请求校验及文档定义。默认应用在 `src/routes/index.ts` 中显式注册 `[HealthController, HomeController, TodoController]`；新增业务控制器必须加入注册列表，或通过 `createApp({ additionalControllers: [...] })` 传入。仅声明装饰器而未注册的类不会暴露为接口，也不会出现在文档中。
 
 下面是独立应用的组装示例。服务由成熟的 TSyringe 容器管理；每个构造参数均使用 `@inject(Token)`，避免依赖不同运行环境对自动类型元数据的支持。
 
@@ -270,7 +295,7 @@ const itemApp = createApp({ container: scope, additionalControllers: [ItemContro
 itemApp.listen(3000);
 ```
 
-`createApp` 接受可选的 `docsEnabled`、`additionalControllers`、`container`；`docsEnabled` 可覆盖本应用的环境配置。现有的 `app`、`server` 导出保持可用。配置 provider 时将 TSyringe 子容器传给 `container`，不要自行 `new` 控制器或在请求处理函数中创建其依赖。
+`createApp` 接受可选的 `docsEnabled`、`additionalControllers`、`container`、`web`；`docsEnabled` 可覆盖本应用的环境配置，`web` 用于注入页面运行时。现有的 `app`、`server` 导出保持可用。配置 provider 时将 TSyringe 子容器传给 `container`，不要自行 `new` 控制器或在请求处理函数中创建其依赖。
 
 `request` 复用 `validate(schema)` 执行实际校验；文档描述转换前的输入，`responses` 则显式描述完整响应信封与转换后的输出。以 `/validate` 为例，输入 `ids` 是逗号分隔字符串，输出 `body.ids` 是数字数组；`age` 使用 `z.coerce.number()`，省略时默认 1，也能将字符串或布尔值转成数字，因此输入文档不将它错误地限制为 JSON number。`rawBody` 保留额外字段，解析后的 `body` 遵循 Zod 的字段处理规则。校验失败仍使用 HTTP 200、业务 `code: 400`，不要把它标成 HTTP 400。
 
@@ -308,7 +333,15 @@ const schema = z.object({
 | `JWT_EXPIRES_IN` | 否     | `2h`          | JWT 过期时间（传给 jsonwebtoken） |
 
 
-`.env.example` 中的数据库相关变量为**预留占位**，当前版本未接入 ORM，接入数据库后可自行扩展 `config` 与 `envSchema`。
+| 数据库变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DB_HOST` | `127.0.0.1` | MySQL 地址 |
+| `DB_PORT` | `3306` | 1–65535，Compose 映射到本机 |
+| `DB_USER` | `koa` | 应用数据库账户 |
+| `DB_PASS` | `local-development-only` | 仅本地示例密码；生产环境必须替换 |
+| `DB_NAME` | `koa_fullstack` | 数据库名，仅字母、数字和下划线，最多 64 字符 |
+
+数据库配置由独立 Schema 校验，迁移工具无需加载应用或 JWT。每个应用通过 DI 持有独立 `Database`，首次查询才连接；组装时不查询数据库。自定义池通过父容器注册 `Database` 实例注入，HTTP 监听关闭后调用 `disposeApp(app)` 释放池与页面运行时。
 
 ## 📝 日志
 
@@ -372,15 +405,16 @@ HTTP 响应沿用原约定：路由业务错误使用响应信封，bodyParser �
 
 ```bash
 pnpm exec tsc --noEmit
+pnpm exec tsc -p tsconfig.web.json --noEmit
 pnpm exec tsc -p tests/fixtures/tsconfig.json
 pnpm test:e2e tests/docs.e2e.test.ts -t DOC-002
 pnpm test:e2e tests/logging.e2e.test.ts -t LOG-001
 ```
 
-涉及编译产物的定向验证，先准备最新 `dist`，再运行对应场景：
+涉及首页、浏览器或编译产物的定向验证，先准备最新后端和前端 `dist`，再运行对应场景：
 
 ```bash
-pnpm exec tsc && pnpm exec tsc-alias
+pnpm compile
 pnpm test:e2e tests/build.e2e.test.ts -t BUILD-001
 ```
 
@@ -391,7 +425,11 @@ pnpm build
 # pnpm test 执行相同的编译 + E2E 流程
 ```
 
+E2E 的数据库用例通过 Testcontainers 创建独占 MySQL 8.4，使用测试假密钥并执行真实迁移；不连接开发库。缺少 Docker 或 Chromium 会明确失败，不跳过验收。首次运行需要下载容器镜像。
+
 E2E 覆盖以下完整链路：
+
+- `todos.e2e.test.ts`、`fullstack.e2e.test.ts`、`resilience.e2e.test.ts`：真实持久化、应用隔离、无 JS 首屏、浏览器 CRUD、XSS 转义、失败保留输入、开发热更新及数据库断线恢复。
 
 - `http.test.ts`、`docs.e2e.test.ts`：现有接口、文档与本地资源、转换和默认值、依赖注入、路径/查询/请求体校验、环境开关。
 - `logging.e2e.test.ts`：Logger 共享与隔离、错误单次记录、输出流与颜色、配置错误和端口占用。
@@ -409,6 +447,8 @@ E2E 覆盖以下完整链路：
 | `artifacts/e2e/logging/logging-contract.json` | 日志链路、HTTP 响应、子进程及断言 |
 | `artifacts/e2e/logging/*.stdout.log`、`*.stderr.log`、`normalized.log` | 保留 ANSI 的原始输出及规范化日志 |
 | `artifacts/e2e/build/build-contract.json` | 编译产物的 HTTP 请求、响应、资源摘要与日志 |
+| `artifacts/e2e/fullstack/` | SSR HTML、截图、trace、数据库状态和完整链路契约 |
+| `artifacts/e2e/todos/`、`artifacts/e2e/resilience/` | CRUD、隔离及真实断线恢复契约 |
 | `artifacts/e2e/workflow/workflow-contract.json` | 隔离构建进程的命令、退出码、报告和断言 |
 
 相同代码版本执行 `pnpm install --frozen-lockfile`、`pnpm build` 可重新生成工件。契约中的动态时间、端口等会规范化；原生报告保留实际耗时。各场景工件的 README 提供重跑说明。完整验收须同时满足构建退出码为 0、总体报告成功、各契约 `complete: true` 且所有断言通过。
@@ -417,7 +457,13 @@ E2E 覆盖以下完整链路：
 
 ## 🔧 开发说明
 
-- **入口**：`src/app.ts` 创建 HTTP Server 并监听端口；应用组装在 `src/app/index.ts`。
-- **中间件顺序**：CORS → bodyParser → 静态文件 → 请求日志 → **responseHandler** → 路由。`responseHandler` 需包在路由外层，才能捕获路由内抛出的 `AppError`。
+- **入口**：`src/app.ts` 启动 `src/app/index.ts` 创建的 HTTP Server；应用组装在 `createApp()`，开发入口为 `scripts/dev.mjs`。
+- **中间件顺序**：CORS → bodyParser → 静态文件 → 请求日志 → **responseHandler** → 页面资源运行时 → 路由。`responseHandler` 需包在路由外层，才能捕获路由内抛出的 `AppError`。
 - **类型扩展**：修改 `ctx` 上的方法时，同步更新 `src/types/koa.d.ts`。
 - **路径别名**：源码写 `@/xxx`；构建后由 `tsc-alias` 改写为相对路径。
+
+## React SSR 与构建边界
+
+后端保持 Node16/CommonJS 和装饰器编译。`tsconfig.web.json` 单独检查 React 与共享类型；Vite 分别输出 `dist/web/client` 和 `dist/web/server/entry-server.mjs`，各自只清理对应子目录。生产 runtime 从 manifest 读取哈希资源，不依赖当前工作目录。默认 `createApp()` 不启动 Vite；仅开发入口传入 Vite runtime，避免生产或 API 测试启动开发服务。
+
+首页只在 `/` 注册，无 HTML catch-all。未知路径继续使用业务 404。React 接收服务端读取的相同初始数据进行 hydration，嵌入 JSON 转义特殊字符，浏览器 bundle 不包含数据库配置。首页渲染失败返回 HTTP 500 HTML，数据库失败返回 HTTP 503 HTML，均由现有 Logger 记录一次。

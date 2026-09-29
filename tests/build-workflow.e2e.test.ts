@@ -12,6 +12,7 @@ import { afterAll, describe, expect, it } from 'vitest';
  * 3. 编译失败仍运行旧 dist，或复用旧 report.json/report.md，产生假成功报告。
  * 4. HTTP 契约断言失败被构建吞掉，退出码仍为零，或失败用例无法从报告定位。
  * 5. 临时项目加载了仓库完整测试，造成递归构建；子进程或监听端口未被回收。
+ * 6. React 类型检查、浏览器或 SSR 构建失败却进入 E2E，或清空后端 dist。
  *
  * 下列测试将真实 runner 复制到独立项目，复用已安装工具而不替换命令。
  * 小项目执行 TypeScript → tsc-alias → Vitest → 真实 TCP HTTP 请求的完整链路。
@@ -89,6 +90,7 @@ async function createFixture(workingDirectory: string, failAssertion: boolean) {
   await Promise.all([
     mkdir(path.join(workingDirectory, 'scripts')),
     mkdir(path.join(workingDirectory, 'src')),
+    mkdir(path.join(workingDirectory, 'web')),
     mkdir(path.join(workingDirectory, 'tests')),
     mkdir(path.join(workingDirectory, 'artifacts/e2e'), { recursive: true }),
     symlink(
@@ -124,6 +126,20 @@ async function createFixture(workingDirectory: string, failAssertion: boolean) {
         include: ['src/**/*.ts'],
       })
     ),
+    writeFile(
+      path.join(workingDirectory, 'tsconfig.web.json'),
+      JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', jsx: 'react-jsx', strict: true, skipLibCheck: true, noEmit: true }, include: ['web/**/*'] })
+    ),
+    writeFile(path.join(workingDirectory, 'web/client.tsx'), "import { createRoot } from 'react-dom/client'; createRoot(document.getElementById('root')!).render(<p>构建验收</p>);\n"),
+    writeFile(path.join(workingDirectory, 'web/server.tsx'), "import { renderToString } from 'react-dom/server'; export const render = () => renderToString(<p>构建验收</p>);\n"),
+    writeFile(path.join(workingDirectory, 'vite.config.mts'), `
+import { defineConfig } from 'vite';
+export default defineConfig(({ isSsrBuild }) => ({
+  build: { outDir: isSsrBuild ? 'dist/web/server' : 'dist/web/client',
+    emptyOutDir: true, manifest: !isSsrBuild,
+    rollupOptions: { input: isSsrBuild ? 'web/server.tsx' : 'web/client.tsx' } }
+}));
+`),
     writeFile(
       path.join(workingDirectory, 'vitest.config.mjs'),
       `
@@ -321,8 +337,8 @@ async function withFixture(failAssertion: boolean, run: (directory: string) => P
 afterAll(async () => {
   await mkdir(artifactDirectory, { recursive: true });
   const artifact = {
-    complete: results.length === 3,
-    passed: results.length === 3 && results.every((result) => result.passed),
+    complete: results.length === 4,
+    passed: results.length === 4 && results.every((result) => result.passed),
     results,
     commands: ['node scripts/build.mjs'],
     processes,
@@ -339,7 +355,7 @@ afterAll(async () => {
       `定向重跑：\`${replay}\`。完整验收：\`pnpm build\`。`,
       '',
       '`workflow-contract.json` 记录用例结果、子构建命令、标准化输出、构建报告和实际 HTTP 请求响应。',
-      '完整性以 complete 为准；passed 表示全部三个预期行为均验证通过。',
+      '完整性以 complete 为准；passed 表示全部四个预期行为均验证通过。',
       'FLOW-002 故意引入类型错误；FLOW-003 故意引入 HTTP 契约断言错误。它们的子构建应返回失败。',
       '每次运行重新创建临时项目，执行真实 TypeScript、tsc-alias、Vitest 和 TCP HTTP 请求，随后清理。',
       '临时项目只软链已安装的 node_modules，不加载本仓库完整测试，也不依赖本地 .env。',
@@ -435,5 +451,21 @@ describe('构建与 E2E 报告工作流', () => {
         ])
       );
     });
+  });
+
+  scenario('FLOW-004', '浏览器和 SSR 构建分别失败时阻断验收且不沿用旧报告', async () => {
+    for (const [entry, phase] of [['client', 'web-client'], ['server', 'web-server']]) {
+      await withFixture(false, async (directory) => {
+        // TS 不解析普通 JS 的依赖，故障由真实 Vite 打包阶段检测。
+        await writeFile(path.join(directory, `web/${entry}.tsx`), "import './missing-asset.css'; export const render = () => '';\n");
+        await writeFile(path.join(directory, 'artifacts/e2e/report.json'), JSON.stringify({ stale: true }));
+        const { evidence, report, markdown } = await runBuild(`FLOW-004-${entry}`, directory);
+        expect(evidence.exitCode).not.toBe(0);
+        expect(evidence.buildReport).toMatchObject({ status: 'failed', phase, e2e: 'not_run' });
+        expect(report).toBeNull();
+        expect(markdown).toContain('E2E 未执行');
+        expect(evidence.exchanges).toBeNull();
+      });
+    }
   });
 });

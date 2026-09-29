@@ -8,7 +8,7 @@
 
 # 项目协作指南
 
-本文件面向在本仓库工作的代码助手。默认使用中文沟通；项目是 Koa 3 + TypeScript 服务，使用 pnpm 管理依赖。
+本文件面向在本仓库工作的代码助手。默认使用中文沟通；项目是 Koa 3 + React SSR + MySQL + TypeScript 全栈服务，使用 pnpm 管理依赖。
 
 ## 开始与交付
 
@@ -24,23 +24,23 @@
 - 新增接口、服务注入、Schema 或响应时，先读 [README.md](README.md) 的“接口文档与依赖注入”“参数校验”“API 响应约定”，再读对应 Controller 与 `src/http/`。
 - 修改日志或错误处理时，先读 README 的“日志”及 `src/logging/`、`src/app/responseHandler.ts`、`src/app/mapError.ts`。
 - 新增或修改 E2E、构建及报告时，先读 [tests/README.md](tests/README.md) 的详细用例、执行方式与工件说明，再读 `package.json`、`vitest.config.ts` 和受影响测试。
-- 修改配置或启动时，先读 `src/config/index.ts`、`.env.example` 和 README 的“环境变量”；数据库变量目前只是占位，项目尚未接入 ORM。
+- 修改配置或启动时，先读 `src/config/index.ts`、`.env.example` 和 README 的“环境变量”；数据库配置在 `src/config/database.ts`，使用 Drizzle + mysql2，迁移版本存于 `drizzle/`；应用启动不自动迁移。
 
 ## 应用结构与兼容性
 
 - `src/app.ts` 是监听端口的进程入口；`src/app/index.ts` 的 `createApp()` 只组装应用，同时保留 `app`、`server` 导出。
-- 中间件顺序为 CORS → bodyParser → 静态文件 → 请求日志 → responseHandler → routes / allowedMethods。修改顺序会改变异常捕获范围，须作为行为变更处理。
+- 中间件顺序为 CORS → bodyParser → 静态文件 → 请求日志 → responseHandler → 页面资源运行时 → routes / allowedMethods。修改顺序会改变异常捕获范围，须作为行为变更处理。
 - `responseHandler` 仅捕获下游异常；前置 bodyParser 的非法 JSON 仍由 Koa 返回 HTTP 400 明文，并经应用错误事件记录日志。
 - `ctx.ok`、`ctx.fail` 与兼容别名 `ctx.error` 在 `src/app/context.ts` 扩展；变更 Context 时同步更新 `src/types/koa.d.ts`。
 - 业务 JSON 使用 `{ code, msg, data }`。业务失败通常 HTTP 200，含校验失败 `code: 400` 和未知路径 `code: 404`；不能把业务码直接当 HTTP 状态。
-- 首页是精确字符串 `'Hello World！ '`，包含全角感叹号和末尾空格。首页、健康检查、HEAD、OPTIONS、不支持的方法均有兼容性验收。
+- 首页 `/` 是 React SSR 待办 HTML，初始数据来自真实 MySQL；数据库异常返回 HTTP 503 HTML，渲染异常返回 HTTP 500 HTML。页面错误只记录一次，其他 API 信封、健康检查、HEAD、OPTIONS 保持原约定。
 - `mapError` 是纯错误映射；是否暴露消息由错误类型与 `AppError.expose` 决定，不在其中新增日志副作用。
 
 ## Controller、依赖注入与契约
 
 - 业务 Controller 放在 `src/routes/`，通过 `src/routes/index.ts` 显式注册；仅写装饰器不会暴露接口。测试专用 Controller 通过 `additionalControllers` 注册。
 - 使用 `@Controller(prefix)`、`@Route(method, path, definition)`；同一元数据驱动路由、请求校验和 OpenAPI，不再单独维护手写接口清单。
-- 提前加载 `reflect-metadata`，每个构造依赖显式标注 `@inject(Token)`，兼容 Node、Vitest 与 Bun。由容器创建 Controller，不在处理函数中自行创建依赖。
+- 提前加载 `reflect-metadata`，每个构造依赖显式标注 `@inject(Token)`，兼容 Node 与 Vitest。开发和生产统一使用 Node。由容器创建 Controller，不在处理函数中自行创建依赖。
 - 每个应用有独立子容器；自定义 provider 注册在传入 `createApp({ container })` 的容器中。挂载实例方法必须保留 `this`。
 - 请求 Schema 顶层包装 `body`、`query`、`params`；`validate` 使用异步解析，结果写入 `ctx.state.validated`，不替换原请求字段。
 - 文档按请求输入、响应输出生成。`responses` 显式声明完整信封、内容类型及必要示例；响应 Schema 只生成契约，不执行运行时响应校验。
@@ -69,17 +69,29 @@
 ```bash
 pnpm exec vitest run tests/docs.e2e.test.ts -t DOC-004
 pnpm exec tsc --noEmit
+pnpm exec tsc -p tsconfig.web.json --noEmit
 pnpm exec tsc -p tests/fixtures/tsconfig.json --noEmit
 ```
 
-- 源码定向 E2E 无需 `dist`；涉及 `tests/build.e2e.test.ts` 时，先单独执行 `pnpm exec tsc`、`pnpm exec tsc-alias` 准备最新产物，再运行指定场景。
+- API-only 源码定向 E2E 无需 `dist`；首页场景 DOC-003、故障恢复场景 RES-001、浏览器与编译产物用例须先执行 `pnpm compile` 准备最新后端、浏览器和 SSR 产物，再运行指定场景。
 - 构建产物验收使用真实 Node 进程加载 `dist`，不能预加载 ts-node 或源码别名来掩盖编译问题。生产编译范围保持 `src`，fixture 不进入 `dist`。
 - 子进程使用临时工作目录、假密钥和临时端口，隔离本地 `.env`；配置的 `PORT` 不接受 0，需要动态端口时对应用调用 `listen(0)`。
 - 测试资源在结束时关闭并清理。请求响应与日志工件规范化时间、端口等动态数据，原始 ANSI 输出保留给颜色断言。
-- `pnpm build` 与 `pnpm test` 都先编译、解析别名，再运行全套 E2E 并打印逐用例报告；开发中不要用它们代替定向检查。全部修改完成后运行 `pnpm build` 作为最终验收。
+- `pnpm build` 与 `pnpm test` 都先编译后端、解析别名、检查前端类型、构建浏览器和 SSR，再运行全套 E2E 并打印逐用例报告；开发中不要用它们代替定向检查。全部修改完成后运行 `pnpm build` 作为最终验收。
 - 编译或 E2E 失败都应返回非零；编译失败须明确报告“E2E 未执行”，不能引用旧报告证明当前构建成功。
 - `pnpm test:e2e` 直接运行 Vitest，包含产物测试时需先准备最新 `dist`；详细命令与用例对应关系以 `tests/README.md` 为准。
 - 构建流程本身的验收在 `tests/build-workflow.e2e.test.ts`，用隔离项目验证真实编译及 Vitest 失败，避免破坏当前工作树来制造失败。
 - `pnpm lint` 只检查 `src`，源码编译也不等于全部测试文件的类型检查；报告验证范围时保持准确。
 
 最终交付检查 `artifacts/e2e/` 的本次 `report.md`、`report.json`（用例与耗时）、`build-report.json`（构建阶段与退出码），以及请求响应、OpenAPI 与日志工件。确认 JSON 可解析、完整验收标记及断言通过，并提供重跑命令。定向运行的部分工件不能当作完整验收证据；输出目录已忽略，不提交生成文件。
+
+## React、MySQL 与资源生命周期
+
+- `src/web/` 仅存 React 视图/客户端代码，`src/shared/` 仅存可跨端类型；禁止导入数据库、服务端配置或 Node 专用模块。后端不经 Vite 编译。
+- `createApp({ web?, container? })` 同步组装；默认 runtime 使用已编译资源，只有开发入口启动 Vite。首页不增加通配兜底。
+- `Database` 通过应用子容器注入，首次查询才连接。自定义父容器可注册实例，关闭 HTTP 后显式 `disposeApp(app)`，防止测试或停机遗留连接。
+- 表结构改动先生成并审阅版本化迁移；不通过自动 sync/push 修改数据库，不删除开发卷。测试仅使用 Testcontainers 独占 MySQL 8.4 与假密钥。
+- 构建不复制或自动执行迁移；部署时将完整 `drizzle/`（SQL 和 `meta/`）与 `dist/` 同级保留，配置目标 DB 后执行 `node dist/db/migrate.js`。
+- 标题须 trim 后 1–200 字符；待办共享且无登录。客户端只在 API 成功后更新持久化状态，失败保留用户输入。
+- 新增验收使用 Playwright + Vitest，`pnpm exec playwright install chromium` 准备浏览器。完整验收需要 Docker；缺少前置条件必须失败，不允许跳过或替换 SQLite/内存数据。
+- 涉及首页、浏览器或产物用例前执行 `pnpm compile`；API-only 定向场景无需前端产物。`pnpm compile` 的报告标记仅编译，不可作为全套通过证据。

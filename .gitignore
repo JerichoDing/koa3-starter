@@ -8,6 +8,7 @@ yarn-error.log*
 dist/
 build/
 *.tsbuildinfo
+artifacts/
 
 # --- 环境变量 ---
 .env

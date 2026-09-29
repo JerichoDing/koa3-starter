@@ -11,6 +11,7 @@ const reportPath = path.join(directory, 'report.json');
 const outcome = { status: 'failed', phase: 'typescript', e2e: 'not_run', exitCode: 1 };
 let report;
 let reason = '';
+const compileOnly = process.argv.includes('--compile-only');
 
 /** 通过当前 Node 执行已安装工具，继承终端以保留诊断；任何退出信号也视为失败。 */
 function run(packageName, binary, args = []) {
@@ -28,7 +29,7 @@ async function writeReports() {
   const summary = report
     ? `共 ${report.numTotalTests} 项：通过 ${report.numPassedTests}，失败 ${report.numFailedTests}，跳过 ${report.numPendingTests}，待办 ${report.numTodoTests}`
     : outcome.e2e === 'not_run'
-      ? 'E2E 未执行：编译阶段失败。'
+      ? (outcome.status === 'compiled' ? 'E2E 未执行：本次仅编译产物。' : 'E2E 未执行：编译阶段失败。')
       : 'E2E 失败：未生成可读取的测试报告。';
   const lines = [
     '# E2E 验收报告',
@@ -72,7 +73,7 @@ async function writeReports() {
   await writeFile(path.join(directory, 'report.md'), lines.join('\n') + '\n');
   await writeFile(
     path.join(directory, 'build-report.json'),
-    JSON.stringify({ ...outcome, summary, reason, command: 'pnpm build' }, null, 2) + '\n'
+    JSON.stringify({ ...outcome, summary, reason, command: compileOnly ? 'pnpm compile' : 'pnpm build' }, null, 2) + '\n'
   );
   console.log(`\nE2E 验收报告\n${summary}`);
   if (reason) console.error(reason);
@@ -89,7 +90,10 @@ try {
   for (const [phase, packageName, binary, args] of [
     ['typescript', 'typescript', 'tsc', []],
     ['aliases', 'tsc-alias', 'tsc-alias', []],
-    ['e2e', 'vitest', 'vitest', ['run']],
+    ['web-types', 'typescript', 'tsc', ['-p', 'tsconfig.web.json', '--noEmit']],
+    ['web-client', 'vite', 'vite', ['build']],
+    ['web-server', 'vite', 'vite', ['build', '--ssr']],
+    ...(compileOnly ? [] : [['e2e', 'vitest', 'vitest', ['run']]]),
   ]) {
     outcome.phase = phase;
     if (phase === 'e2e') outcome.e2e = 'failed';
@@ -97,6 +101,7 @@ try {
     outcome.exitCode = run(packageName, binary, args);
     if (outcome.exitCode !== 0) break;
   }
+  if (compileOnly && outcome.exitCode === 0) outcome.status = 'compiled';
   if (outcome.phase === 'e2e') {
     report = JSON.parse(await readFile(reportPath, 'utf8'));
     // 原生报告也必须成功；收集/钩子错误可能没有对应的失败用例。

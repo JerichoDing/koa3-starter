@@ -1,0 +1,19 @@
+services:
+  mysql:
+    image: mysql:8.4
+    ports:
+      - '127.0.0.1:${DB_PORT:-3306}:3306'
+    environment:
+      MYSQL_ROOT_PASSWORD: local-root-development-only
+      MYSQL_DATABASE: ${DB_NAME:-koa_fullstack}
+      MYSQL_USER: ${DB_USER:-koa}
+      MYSQL_PASSWORD: ${DB_PASS:-local-development-only}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 -uroot -p"$$MYSQL_ROOT_PASSWORD" --silent']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+volumes:
+  mysql-data:
