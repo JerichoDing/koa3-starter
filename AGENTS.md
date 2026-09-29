@@ -1,0 +1,85 @@
+在编写端到端测试时，不要选择最简单的场景来证明它能工作，而是在使用端到端测试验证工作时，选择一个中等难度到高难度的场景。
+永远不要在编写代码后编写单元测试。
+强烈优先使用端到端测试作为唯一的测试机制。使用它们来验证复杂功能是否正常工作。在端到端测试结束时，生成一个可验证且可重复的工件。
+如果你必须孤立地测试一个系统，首先写下它可能失败的所有方式，然后再编写代码。
+开发期间不要运行全套 e2e，要在结束的时候再执行。
+
+以上五条为置顶测试规则，优先级高于下文所有条目；与下文条目冲突时，以这五条为准。
+
+# 项目协作指南
+
+本文件面向在本仓库工作的代码助手。默认使用中文沟通；项目是 Koa 3 + TypeScript 服务，使用 pnpm 管理依赖。
+
+## 开始与交付
+
+1. 先查看 `git status`、相关源码和调用链，再判断现状；保留已有未提交修改及其格式、文本细节。
+2. 复述目标、说明关键假设、列出最小修改点和验证步骤。目标、范围、字段、交互或验收不明确时，先询问并等待确认。
+3. 改造已有功能时，先提供新旧对比表，说明保持、新增、调整项，等待确认后再修改；已确认的范围直接执行，无需重复确认。
+4. 用户说“先看”“检查一下”“排查一下”时只分析；说“改一下”“开始改”“按这个来”时实施。其他明确授权的新功能按最小方案直接推进。
+5. 连带影响、更完整方案或大规模逻辑调整需先说明差异并询问“是否一起改”。保持范围小，不顺手重构、全局格式化或处理历史 warning；仅删除本次产生的无用代码。
+6. 完成后说明实际改动、影响范围、验证结果及工件位置；评估剩余风险、边界场景和既有行为影响。可选扩展说明差异后交由用户选择，不自行扩大范围。
+
+## 按任务读取
+
+- 新增接口、服务注入、Schema 或响应时，先读 [README.md](README.md) 的“接口文档与依赖注入”“参数校验”“API 响应约定”，再读对应 Controller 与 `src/http/`。
+- 修改日志或错误处理时，先读 README 的“日志”及 `src/logging/`、`src/app/responseHandler.ts`、`src/app/mapError.ts`。
+- 新增或修改 E2E、构建及报告时，先读 [tests/README.md](tests/README.md) 的详细用例、执行方式与工件说明，再读 `package.json`、`vitest.config.ts` 和受影响测试。
+- 修改配置或启动时，先读 `src/config/index.ts`、`.env.example` 和 README 的“环境变量”；数据库变量目前只是占位，项目尚未接入 ORM。
+
+## 应用结构与兼容性
+
+- `src/app.ts` 是监听端口的进程入口；`src/app/index.ts` 的 `createApp()` 只组装应用，同时保留 `app`、`server` 导出。
+- 中间件顺序为 CORS → bodyParser → 静态文件 → 请求日志 → responseHandler → routes / allowedMethods。修改顺序会改变异常捕获范围，须作为行为变更处理。
+- `responseHandler` 仅捕获下游异常；前置 bodyParser 的非法 JSON 仍由 Koa 返回 HTTP 400 明文，并经应用错误事件记录日志。
+- `ctx.ok`、`ctx.fail` 与兼容别名 `ctx.error` 在 `src/app/context.ts` 扩展；变更 Context 时同步更新 `src/types/koa.d.ts`。
+- 业务 JSON 使用 `{ code, msg, data }`。业务失败通常 HTTP 200，含校验失败 `code: 400` 和未知路径 `code: 404`；不能把业务码直接当 HTTP 状态。
+- 首页是精确字符串 `'Hello World！ '`，包含全角感叹号和末尾空格。首页、健康检查、HEAD、OPTIONS、不支持的方法均有兼容性验收。
+- `mapError` 是纯错误映射；是否暴露消息由错误类型与 `AppError.expose` 决定，不在其中新增日志副作用。
+
+## Controller、依赖注入与契约
+
+- 业务 Controller 放在 `src/routes/`，通过 `src/routes/index.ts` 显式注册；仅写装饰器不会暴露接口。测试专用 Controller 通过 `additionalControllers` 注册。
+- 使用 `@Controller(prefix)`、`@Route(method, path, definition)`；同一元数据驱动路由、请求校验和 OpenAPI，不再单独维护手写接口清单。
+- 提前加载 `reflect-metadata`，每个构造依赖显式标注 `@inject(Token)`，兼容 Node、Vitest 与 Bun。由容器创建 Controller，不在处理函数中自行创建依赖。
+- 每个应用有独立子容器；自定义 provider 注册在传入 `createApp({ container })` 的容器中。挂载实例方法必须保留 `this`。
+- 请求 Schema 顶层包装 `body`、`query`、`params`；`validate` 使用异步解析，结果写入 `ctx.state.validated`，不替换原请求字段。
+- 文档按请求输入、响应输出生成。`responses` 显式声明完整信封、内容类型及必要示例；响应 Schema 只生成契约，不执行运行时响应校验。
+- 不可表示的 Schema、重复方法与路径在应用组装时失败，关闭文档也会校验业务定义；路由冲突包括大小写和仅参数名不同的等价路径。
+- `/validate` 的 `rawBody` 是 bodyParser 解析后的输入对象，不是原始字节；额外字段保留在 `rawBody`，默认 Zod 对象会从转换结果 `body` 剔除额外字段。
+- 保持现有宽松转换：`age` 缺省为 1，接受当前 `Number` 规则允许的字符串等输入；`ids` 是逗号分隔字符串，空片段转 0，输出为数字数组。文档覆盖需如实描述输入，不能借机收紧校验。
+- `/docs` 提供本地 Swagger UI，`/openapi.json` 返回原始 OpenAPI 3.1；资源、自动 HEAD/OPTIONS 不单独列为业务接口。
+- `API_DOCS_ENABLED` 仅接受字符串 `true` / `false`，显式设置优先；未配置时 production 关闭，其余环境开启。关闭时入口及资源均不挂载，沿用未知路径响应。
+
+## 日志、配置与注释
+
+- 服务通过 `@inject(Logger)` 使用日志；一个应用的 Controller、中间件及错误事件共用实例，不同默认应用隔离。启动 Logger 使用独立容器。
+- `log` / `info` 为绿色 INFO，写 stdout；`warn` 为黄色 WARN、`error` 为红色 ERROR，写 stderr。`NO_COLOR` 优先于 `FORCE_COLOR`，默认按对应输出流 TTY 决定颜色。
+- 请求异常自动记录一次诊断；访问日志另记 INFO。预期业务失败和 HTTP 4xx 记 WARN，业务码 500–599 及未知异常记 ERROR；例如业务码 1001 仍为 WARN。
+- 控制器抛出异常后交给现有捕获链路记录，避免重复日志。保持错误堆栈与循环对象输出能力；不顺便增加进程级未捕获异常处理策略。
+- 配置新增字段同步修改 `envSchema`、`.env.example` 和 README；开发及测试使用假密钥，不写入真实密钥或本地 `.env` 内容。
+- 关键函数用中文注释说明职责、参数、返回值、异常、副作用和边界；说明原因及限制，不逐行复述代码。
+- 仅补注释时保持工具行为：例如 `listToTree` 不检测环或重复 ID、节点仅浅复制；若需修复这些限制，先作为额外行为变更说明。
+
+## 开发验证与最终验收
+
+先写与目标对应的中高难度 E2E 场景，再实现关联代码；场景组合输入转换、默认值、异常、容器隔离等实际链路，避免只证明最简单成功路径。
+
+开发中按文件或稳定用例 ID 定向执行，例如：
+
+```bash
+pnpm exec vitest run tests/docs.e2e.test.ts -t DOC-004
+pnpm exec tsc --noEmit
+pnpm exec tsc -p tests/fixtures/tsconfig.json --noEmit
+```
+
+- 源码定向 E2E 无需 `dist`；涉及 `tests/build.e2e.test.ts` 时，先单独执行 `pnpm exec tsc`、`pnpm exec tsc-alias` 准备最新产物，再运行指定场景。
+- 构建产物验收使用真实 Node 进程加载 `dist`，不能预加载 ts-node 或源码别名来掩盖编译问题。生产编译范围保持 `src`，fixture 不进入 `dist`。
+- 子进程使用临时工作目录、假密钥和临时端口，隔离本地 `.env`；配置的 `PORT` 不接受 0，需要动态端口时对应用调用 `listen(0)`。
+- 测试资源在结束时关闭并清理。请求响应与日志工件规范化时间、端口等动态数据，原始 ANSI 输出保留给颜色断言。
+- `pnpm build` 与 `pnpm test` 都先编译、解析别名，再运行全套 E2E 并打印逐用例报告；开发中不要用它们代替定向检查。全部修改完成后运行 `pnpm build` 作为最终验收。
+- 编译或 E2E 失败都应返回非零；编译失败须明确报告“E2E 未执行”，不能引用旧报告证明当前构建成功。
+- `pnpm test:e2e` 直接运行 Vitest，包含产物测试时需先准备最新 `dist`；详细命令与用例对应关系以 `tests/README.md` 为准。
+- 构建流程本身的验收在 `tests/build-workflow.e2e.test.ts`，用隔离项目验证真实编译及 Vitest 失败，避免破坏当前工作树来制造失败。
+- `pnpm lint` 只检查 `src`，源码编译也不等于全部测试文件的类型检查；报告验证范围时保持准确。
+
+最终交付检查 `artifacts/e2e/` 的本次 `report.md`、`report.json`（用例与耗时）、`build-report.json`（构建阶段与退出码），以及请求响应、OpenAPI 与日志工件。确认 JSON 可解析、完整验收标记及断言通过，并提供重跑命令。定向运行的部分工件不能当作完整验收证据；输出目录已忽略，不提交生成文件。
