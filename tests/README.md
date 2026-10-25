@@ -12,6 +12,7 @@
    pnpm exec tsc --noEmit
    pnpm exec tsc -p tsconfig.web.json --noEmit
    pnpm exec tsc -p tests/fixtures/tsconfig.json
+   pnpm exec tsc -p tsconfig.tests.json --noEmit
    pnpm exec vitest run tests/docs.e2e.test.ts -t DOC-002
    pnpm exec vitest run tests/logging.e2e.test.ts -t LOG-001
    # 定向检查 dist 时，先准备当前编译产物；此处不运行全套 E2E
@@ -21,7 +22,7 @@
    pnpm exec vitest run tests/build-workflow.e2e.test.ts -t FLOW-002
    ```
 
-4. 全部修改完成后执行 `pnpm build`。它依次执行后端编译、别名改写、前端类型检查、Vite 浏览器/SSR 构建、全套 E2E；终端打印每个用例的名称、结果、耗时和失败原因。`pnpm test` 执行相同流程，确保不会验收旧 `dist`。
+4. 全部修改完成后执行 `pnpm build`。它清理自有 dist，依次执行后端编译、别名改写、前端/全部测试类型检查、Vite 浏览器/SSR 构建、全套 E2E；终端打印每个用例的名称、结果、耗时和失败原因。`pnpm test` 执行相同流程，确保不会验收旧 `dist`。
 5. `pnpm test:e2e` / `pnpm test:watch` 直接调用 Vitest，不刷新 `dist`；DOC-003、BUILD、FULL 和 RES 场景执行前先运行 `pnpm compile`。定向运行只代表选中的场景通过，不能用来宣称全量验收成功。
 
 ## HTTP 基础回归
@@ -46,6 +47,7 @@
 | DOC-004 | 在两个父容器分别注册不同字符串服务，注册仅测试的 Controller；提交 `/__e2e/items/sku-42?view=full` 和 labels 字符串，再提交非法 view；读取文档。 | Controller 通过 `this` 取得各自依赖且互不污染；路径、查询与请求体转换组合正确；非法查询返回业务 400；文档使用 `{id}` 路径参数且 required 正确，query 可选，labels 输入仍为字符串。默认应用未暴露测试路由。 |
 | DOC-005 | 创建带重复 `/health`、大小写重复、仅参数名不同、Swagger 资源冲突、响应 `z.date()` 的应用；关闭文档再次检查不可转换 Schema。 | 应用组装阶段立即拒绝冲突或不可表示的 Schema，不能带着错误定义监听服务。关闭页面不跳过路由定义合法性检查。 |
 | DOC-006 | 独立进程依次采用 development/无开关、production/无开关、production/true、development/false；分别访问文档、定义、CSS 与健康检查。 | 前两种环境默认开/关，显式 true/false 优先；关闭时三个文档资源均沿用 HTTP 200 + 业务 404；所有组合下业务健康接口正常。 |
+| DOC-007 | 在文档开启/关闭两种应用中注册冲突 HEAD 与错配 params，再请求正常 HEAD/OPTIONS 和转换接口。 | 错误定义启动失败，正确接口方法语义、默认值和宽松转换不变。 |
 
 证据：`artifacts/e2e/openapi.json` 和 `http-contract.json` 中的请求、响应、环境、场景结果；时间戳被规范化。
 
@@ -84,6 +86,11 @@
 | FLOW-002 | 预置上次成功报告，再引入 TypeScript 类型错误，重新构建。 | 编译失败返回非零，明确打印“E2E 未执行”；旧 Vitest JSON 不存在，人类报告已替换为未执行，不能把旧通过结果当本次结果。 |
 | FLOW-004 | 分别向浏览器及 SSR 入口引入不存在的 CSS，预置旧报告后执行真实构建。 | Vite 在对应阶段失败，非零退出且 E2E 未执行，旧原生报告不复用。 |
 | FLOW-003 | 可编译的 HTTP 服务与测试预期故意不一致。 | 测试实际执行并失败，构建非零；终端包含失败用例，JSON 记录失败位置和原因，构建报告为 E2E 失败。 |
+| FLOW-005 | 真正成功的 HTTP 用例旁分别添加 skip、todo、only。 | 完整构建必须失败，不能以其他成功用例掩盖漏验。 |
+| FLOW-006 | 两次真实构建之间删除生产源码，同时保留迁移文件。 | 第二次 dist 无已删除 JS，迁移保持原文。 |
+| FLOW-007 | 生产源码可编译，测试源码类型错误且预置旧成功报告。 | test-types 阶段失败，E2E 未执行，旧报告移除。 |
+| FLOW-008 | HTTP 测试通过但必需契约缺失、非 JSON 或 complete=false。 | 构建失败，不产生完整验收资格。 |
+| FLOW-009 | 隔离项目完整通过后分别修改源码、dist 和原生报告。 | 正式打包命令拒绝交付，恢复每个文件以隔离影响。 |
 
 证据：`artifacts/e2e/workflow/workflow-contract.json`，保留命令、退出码、规范化输出和断言结果。此处的预期失败属于测试输入，不代表外层最终构建失败。
 
@@ -116,5 +123,29 @@ pnpm exec vitest run tests/resilience.e2e.test.ts
 - `artifacts/e2e/report.json`：Vitest 原生完整结果，含用例、状态、耗时、失败堆栈；保留运行时间以便定位本次执行。编译失败时不生成。
 - `artifacts/e2e/build-report.json`：构建阶段、E2E 是否执行、最终退出码与结果摘要。后端编译、别名改写、前端类型检查或 Vite 构建失败时 `e2e=not_run`；测试失败或报告缺失时构建失败。
 - 各契约工件的 `complete` 仅表示该文件的所有场景已执行；仍须检查每项 `passed=true`，以及最终构建退出码和总体报告。它不是跨文件完整性标志。
-- 每次构建先移除上述三个旧总体报告，其余证据由各测试重写。若本次未执行 E2E，已有子目录工件可能是历史结果，不可据此判定本次成功。定向 Vitest 会覆盖原生 `report.json`，但不会刷新构建报告；需要全量证明时重新执行 `pnpm build`。
+- 每次构建先移除三个旧总体报告及 `tests/acceptance.json` 管理的契约，其余截图/日志由测试重写，未执行场景的旧文件不可作当前证据。定向 Vitest 覆盖原生 `report.json`，但不刷新构建报告；需要全量证明时重新执行 `pnpm build`。
+- 完整门禁禁止 focused/skip/todo/空用例，逐一核对 acceptance 清单 ID（恰好一次）和工件 complete/results；新增用例同步清单。成功后记录输入、dist、原生报告与契约的 SHA-256，打包再次核对，防止“验收 A，分发 B”。
 - 输出目录已由 `.gitignore` 忽略。相同提交执行 `pnpm install --frozen-lockfile`、`pnpm build` 可重现；规范化契约用于比较，原始报告的时间、耗时、堆栈等动态字段不保证逐字一致。
+
+## 生命周期与交付验收
+
+| 编号 | 中高难度场景 | 工件与结论 |
+| --- | --- | --- |
+| LIFE-001 | 两个应用注入独立 TCP 资源；一方页面 close 同步失败，重复 dispose；再模拟路由预检/Controller 构造失败 | 容器资源回收、另一应用不受影响、父容器和一般外部实例保留，组装失败异步释放。`lifecycle/lifecycle-contract.json` |
+| BOUND-001 | 在临时源码树分别引入 Node、服务端相对/别名、重导出、动态 require/import 与类型引用 | 真实 AST 检查命令拒绝越界；React 与共享 DTO 通过。`engineering/engineering-contract.json` |
+| CLEAN-001 | 同步和异步释放失败后继续关闭真实 TCP 和移除目录 | AggregateError 保留两项原因，后续资源仍释放；helper 有序执行 trace/context/HTTP/DB 的依赖顺序。 |
+| REL-001 | 当前产物生成候选目录，独立安装生产依赖；包内迁移重跑、真实 MySQL API 写入/SSR、资源加载、重启读取；篡改文件和无效 manifest | 包内纯 Node 运行，不用源码/别名工具；秘密/源码/测试不入包，校验器拒绝损坏。`release/release-contract.json` |
+
+LOG-001 还覆盖普通 Koa 的隐藏 403、默认隐藏 503、公开 422，与 AppError、未知异常、原生坏 JSON 和每请求单次日志组合。
+
+定向命令：
+
+```bash
+pnpm exec vitest run tests/lifecycle.e2e.test.ts tests/engineering.e2e.test.ts
+pnpm compile
+pnpm exec vitest run tests/release.e2e.test.ts
+```
+
+REL-001 需要 Docker、真实 MySQL 8.4 和 pnpm registry 网络；它运行候选包而非宣称正式分发已通过。
+全部修改结束后的 `pnpm build` 成功后，再运行 `pnpm release:package`；重跑任一定向用例会覆盖原生报告，需要重新全套验收。
+CI workflow 的 actionlint/本地同等命令检查与 GitHub 实际运行是不同层次，不能互相冒充。

@@ -24,10 +24,14 @@ export function databaseEnv(config: DatabaseConfig): Record<string, string> {
 /**
  * 为中高难度 HTTP/浏览器场景创建独占 MySQL 8.4，并执行仓库提交的真实迁移。
  * @param label 工件关联名，仅作为测试库名称前缀，不能指定外部数据库。
+ * @param options 仅交付验收使用 migrate=false，由包内命令完成首次迁移；其他场景默认源码迁移。
  * @returns 当前容器配置及幂等清理函数；调用方先关闭应用池，再关闭容器。
  * @throws Docker 不可用、数据库未就绪或迁移失败时直接失败，不静默跳过验收。
  */
-export async function createTestDatabase(label: string): Promise<TestDatabase> {
+export async function createTestDatabase(
+  label: string,
+  options: { migrate?: boolean } = {}
+): Promise<TestDatabase> {
   const database = `e2e_${label.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 30)}_${randomBytes(4).toString('hex')}`;
   const container = await new MySqlContainer('mysql:8.4')
     .withDatabase(database)
@@ -44,7 +48,7 @@ export async function createTestDatabase(label: string): Promise<TestDatabase> {
     database: container.getDatabase(),
   };
   try {
-    await migrateDatabase(config);
+    if (options.migrate !== false) await migrateDatabase(config);
   } catch (error) {
     try {
       await container.stop();

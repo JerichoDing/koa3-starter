@@ -8,6 +8,7 @@ import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createTestDatabase } from './helpers/database';
+import { cleanup } from './helpers/cleanup';
 
 const project = path.resolve('.');
 const directory = path.join(project, 'artifacts/e2e/fullstack');
@@ -232,9 +233,11 @@ describe('React SSR + MySQL 浏览器完整链路', () => {
       await page.setViewportSize({ width: 1280, height: 850 });
       await page.screenshot({ path: path.join(directory, 'FULL-001.desktop.png'), fullPage: true });
     } finally {
-      await context.tracing.stop({ path: path.join(directory, 'FULL-001.trace.zip') });
-      await context.close();
-      await server.close();
+      await cleanup(
+        () => context.tracing.stop({ path: path.join(directory, 'FULL-001.trace.zip') }),
+        () => context.close(),
+        () => server.close()
+      );
     }
   });
 
@@ -285,18 +288,22 @@ describe('React SSR + MySQL 浏览器完整链路', () => {
         exchanges.push({ scenario: 'FULL-002', unfinishedRequest: true, gracefulExit: true });
       } finally { socket.destroy(); }
     } finally {
-      await context.tracing.stop({ path: path.join(directory, 'FULL-002.trace.zip') });
-      await context.close();
-      await server.close();
-      await rm(workingDirectory, { recursive: true, force: true });
+      await cleanup(
+        () => context.tracing.stop({ path: path.join(directory, 'FULL-002.trace.zip') }),
+        () => context.close(),
+        () => server.close(),
+        () => rm(workingDirectory, { recursive: true, force: true })
+      );
     }
   });
 });
 
 afterAll(async () => {
-  await browser?.close();
-  await database?.close();
-  for (const temporary of temporaryDirectories) await rm(temporary, { recursive: true, force: true });
+  await cleanup(
+    async () => { await browser?.close(); },
+    async () => { await database?.close(); },
+    ...temporaryDirectories.map((temporary) => () => rm(temporary, { recursive: true, force: true }))
+  );
   await mkdir(directory, { recursive: true });
   const contract = {
     command: 'pnpm build', targeted: '先编译后运行 pnpm exec vitest run tests/fullstack.e2e.test.ts',

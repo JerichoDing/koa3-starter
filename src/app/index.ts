@@ -25,7 +25,7 @@ export interface AppOptions extends Partial<RouteOptions> {
 
 const disposers = new WeakMap<Koa, () => Promise<void>>();
 
-/** 释放该应用持有的连接池及页面运行时；调用方须先关闭自己的 HTTP 监听，可重复调用。 */
+/** 释放应用持有的连接池、页面运行时和 DI scope；调用方先关 HTTP，可重复调用。 */
 export async function disposeApp(app: Koa): Promise<void> {
   await disposers.get(app)?.();
 }
@@ -42,7 +42,7 @@ export function createApp(options: AppOptions = {}) {
   extendContext(app);
   const scope = (options.container ?? rootContainer).createChildContainer();
   const logger = scope.resolve(Logger);
-  // 固定本应用的实例，避免路由子容器再次解析时创建另一份 Logger。
+  // 固定本应用的实例，Controller、中间件和错误事件共用。
   scope.registerInstance(Logger, logger);
   const database = scope.isRegistered(Database, true)
     ? scope.resolve(Database)
@@ -50,11 +50,31 @@ export function createApp(options: AppOptions = {}) {
   scope.registerInstance(Database, database);
   const web = options.web ?? createProductionWebRuntime();
   scope.registerInstance(WebRuntimeToken, web);
-  const router = createRoutes({
-    ...options,
-    container: scope,
-    docsEnabled: options.docsEnabled ?? config.apiDocsEnabled,
-  });
+  let closing: Promise<void> | undefined;
+  const close = () => {
+    closing ??= (async () => {
+      // 延迟调用也捕获同步清理异常，其他独立资源仍须尝试释放。
+      const results = await Promise.allSettled(
+        [() => database.close(), () => web.close?.(), () => scope.dispose()]
+          .map((release) => Promise.resolve().then(release))
+      );
+      const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
+      if (errors.length) throw new AggregateError(errors, '应用资源释放失败');
+    })();
+    return closing;
+  };
+  let router: ReturnType<typeof createRoutes>;
+  try {
+    router = createRoutes({
+      ...options,
+      container: scope,
+      docsEnabled: options.docsEnabled ?? config.apiDocsEnabled,
+    });
+  } catch (error) {
+    // createApp 保持同步抛错；异步资源清理失败通过同一应用 Logger 单独报告。
+    void close().catch((failure) => logger.error('应用组装失败后的资源释放失败', failure));
+    throw error;
+  }
 
   // 中间件
   app.use(cors()); // 允许跨域
@@ -71,16 +91,7 @@ export function createApp(options: AppOptions = {}) {
   app.on('error', (err: Error, ctx?: Context) => {
     recordRequestError(logger, err, ctx);
   });
-  let closing: Promise<void> | undefined;
-  disposers.set(app, () => {
-    closing ??= (async () => {
-      // 两种资源都应尝试释放，不能因其中一个失败而遗留另一个。
-      const results = await Promise.allSettled([database.close(), web.close?.()]);
-      const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
-      if (errors.length) throw new AggregateError(errors, '应用资源释放失败');
-    })();
-    return closing;
-  });
+  disposers.set(app, close);
   return app;
 }
 

@@ -42,9 +42,11 @@
 - 使用 `@Controller(prefix)`、`@Route(method, path, definition)`；同一元数据驱动路由、请求校验和 OpenAPI，不再单独维护手写接口清单。
 - 提前加载 `reflect-metadata`，每个构造依赖显式标注 `@inject(Token)`，兼容 Node 与 Vitest。开发和生产统一使用 Node。由容器创建 Controller，不在处理函数中自行创建依赖。
 - 每个应用有独立子容器；自定义 provider 注册在传入 `createApp({ container })` 的容器中。挂载实例方法必须保留 `this`。
+- 路由复用应用 scope，不再自行创建容器；`disposeApp` 幂等释放 DB/web/scope。一般 registerInstance 值由调用方拥有，DB/web 保留应用负责 close 的原约定。可释放 provider 使用 async dispose，跨应用 singleton 先在父容器构造，详见 docs/scaffold-audit.md。
 - 请求 Schema 顶层包装 `body`、`query`、`params`；`validate` 使用异步解析，结果写入 `ctx.state.validated`，不替换原请求字段。
 - 文档按请求输入、响应输出生成。`responses` 显式声明完整信封、内容类型及必要示例；响应 Schema 只生成契约，不执行运行时响应校验。
 - 不可表示的 Schema、重复方法与路径在应用组装时失败，关闭文档也会校验业务定义；路由冲突包括大小写和仅参数名不同的等价路径。
+- GET 自动占用 HEAD；params Schema 字段需与路径一致。未声明 params 校验时保留 ctx.params 并补文档参数；通配/可选组无法表示为单条 OpenAPI 路径，需拆为显式路由。
 - `/validate` 的 `rawBody` 是 bodyParser 解析后的输入对象，不是原始字节；额外字段保留在 `rawBody`，默认 Zod 对象会从转换结果 `body` 剔除额外字段。
 - 保持现有宽松转换：`age` 缺省为 1，接受当前 `Number` 规则允许的字符串等输入；`ids` 是逗号分隔字符串，空片段转 0，输出为数字数组。文档覆盖需如实描述输入，不能借机收紧校验。
 - `/docs` 提供本地 Swagger UI，`/openapi.json` 返回原始 OpenAPI 3.1；资源、自动 HEAD/OPTIONS 不单独列为业务接口。
@@ -82,6 +84,8 @@ pnpm exec tsc -p tests/fixtures/tsconfig.json --noEmit
 - `pnpm test:e2e` 直接运行 Vitest，包含产物测试时需先准备最新 `dist`；详细命令与用例对应关系以 `tests/README.md` 为准。
 - 构建流程本身的验收在 `tests/build-workflow.e2e.test.ts`，用隔离项目验证真实编译及 Vitest 失败，避免破坏当前工作树来制造失败。
 - `pnpm lint` 只检查 `src`，源码编译也不等于全部测试文件的类型检查；报告验证范围时保持准确。
+- `pnpm lint` 同时执行 web/shared AST 导入边界检查；`tsconfig.tests.json` noEmit 覆盖全部测试并进入 build/compile。新增 E2E 同步 `tests/acceptance.json`；完整门禁拒绝 only/skipped/todo/空报告及缺失契约。
+- 正式打包 `pnpm release:package` 必须有当前完整 build 和未变化的输入/dist/报告/契约摘要；候选 `--stage` 不代表全量验收，不可当正式分发。CI/CD 采用方案 A，详见 docs/deployment.md；不虚构生产部署目标。
 
 最终交付检查 `artifacts/e2e/` 的本次 `report.md`、`report.json`（用例与耗时）、`build-report.json`（构建阶段与退出码），以及请求响应、OpenAPI 与日志工件。确认 JSON 可解析、完整验收标记及断言通过，并提供重跑命令。定向运行的部分工件不能当作完整验收证据；输出目录已忽略，不提交生成文件。
 

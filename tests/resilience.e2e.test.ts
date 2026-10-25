@@ -9,6 +9,7 @@ import { createApp, disposeApp } from '../src/app/index';
 import { Database } from '../src/db/Database';
 import { Logger } from '../src/logging/Logger';
 import { createTestDatabase } from './helpers/database';
+import { cleanup } from './helpers/cleanup';
 
 // 先记录失败方式：断线误报空列表、异常泄露连接信息、重复日志、旧池不能恢复、
 // HTML 与 JSON 错误混淆、失败请求误写数据、关闭应用后连接泄漏。
@@ -81,11 +82,15 @@ it('RES-001 真实 MySQL 断线、页面/API 故障、恢复与独立渲染故�
     results.push({ id: 'RES-001', passed: false, error: String(error) });
     throw error;
   } finally {
-    await disposeApp(app);
-    if (renderingApp) await disposeApp(renderingApp);
-    for (const socket of sockets) socket.destroy();
-    if (proxy.listening) await new Promise<void>((resolve) => proxy.close(() => resolve()));
-    await database.close();
+    await cleanup(
+      () => disposeApp(app),
+      async () => { if (renderingApp) await disposeApp(renderingApp); },
+      async () => {
+        for (const socket of sockets) socket.destroy();
+        if (proxy.listening) await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      },
+      () => database.close()
+    );
   }
 }, 180_000);
 

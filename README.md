@@ -29,7 +29,7 @@
 ### 1. 获取项目
 
 ```bash
-git clone 
+git clone https://github.com/JerichoDing/koa3-starter.git
 ```
 
 也可直接 Fork / 下载 ZIP，再改 `package.json` 中的 `name`。
@@ -74,7 +74,9 @@ ENV=production pnpm start
 
 生产环境需提供真实 `DB_*` 和 JWT 配置。部署目录保留 `package.json`、`pnpm-lock.yaml`、`dist/`、完整 `drizzle/`（SQL 与 `meta/`）及可选 `public/`，在该目录执行 `pnpm install --prod --frozen-lockfile` 安装运行依赖。构建不会把迁移复制到 `dist/`，`drizzle/` 必须与 `dist/` 同级；发布时在该目录执行 `node dist/db/migrate.js` 后启动。数据库故障不会阻止 HTTP 启动；首页返回可重试的 503 页面，待办 API 返回业务码 500，`/health` 继续只检查进程存活。
 
-`pnpm build` 依次编译后端、改写别名、检查前端类型、构建浏览器与 SSR 模块，再执行完整 E2E（需要 Docker 和 Chromium），打印逐用例结果并生成 `artifacts/e2e/report.md`。编译或 E2E 失败都会使构建以非零状态结束；编译失败会明确标记“E2E 未执行”，不会展示旧报告为本次结果。
+`pnpm build` 先清理自有 `dist/`，依次编译后端、改写别名、检查前端与全部测试类型、构建浏览器与 SSR 模块，再执行完整 E2E（需要 Docker 和 Chromium），打印逐用例结果并生成 `artifacts/e2e/report.md`。编译或 E2E 失败都会使构建以非零状态结束；编译失败会明确标记“E2E 未执行”，不会展示旧报告为本次结果。完整验收拒绝 only、skipped、todo、空报告及不完整契约，并核对 `tests/acceptance.json`。
+
+持续交付采用已确认的方案 A：GitHub Actions 完整验收后分发可校验部署包，不自动部署生产。运行、迁移、包校验及回滚见 [交付说明](docs/deployment.md)，问题证据与整改结论见 [审计记录](docs/scaffold-audit.md)。本地通过不等于 GitHub 远端工作流已执行。
 
 ## 📜 常用脚本
 
@@ -88,7 +90,8 @@ ENV=production pnpm start
 | `pnpm db:migrate` | 执行尚未应用的迁移（无需 JWT） |
 | `pnpm build`      | 编译、解析别名、全套 E2E 与逐项报告；失败阻断构建 |
 | `pnpm start`      | 运行编译后的 `dist/app.js`       |
-| `pnpm lint`       | ESLint 检查 `src/`           |
+| `pnpm lint`       | ESLint 检查 `src/` 并执行 web/shared AST 导入边界检查 |
+| `pnpm release:package` | 复核完整 build 及文件摘要后生成归档、校验和与部署说明 |
 | `pnpm format`     | Prettier 格式化 `src/**/*.{ts,tsx,css}` |
 | `pnpm test`       | 与 build 相同，先刷新 `dist/` 再执行全套 E2E |
 | `pnpm test:e2e`   | 直接运行 Vitest，可传文件及 `-t` 定向过滤；产物用例需最新 `dist/` |
@@ -211,7 +214,7 @@ const errBody = envelope.fail(500, '服务异常');
 | `PATCH` | `/api/todos/:id` | `{ title?, completed? }` 至少一项，返回更新记录 |
 | `DELETE` | `/api/todos/:id` | 删除待办，成功 `data: null` |
 | `GET`  | `/health`   | 健康检查，`ctx.ok` 返回状态与时间戳          |
-| `POST` | `/validate` | Zod 校验示例，见 `src/routes/home.ts` |
+| `POST` | `/validate` | Zod 校验示例，见 `src/routes/validation.ts` |
 | `GET`  | `/docs`     | Swagger UI，页面与静态资源均由本服务提供 |
 | `GET`  | `/openapi.json` | OpenAPI 3.1 原始 JSON，不包业务信封 |
 
@@ -238,7 +241,11 @@ const errBody = envelope.fail(500, '服务异常');
 
 `API_DOCS_ENABLED` 显式配置时只接受字符串 `true` 或 `false`。未配置时，`ENV=production` 默认关闭，其余环境默认开启。关闭后不注册文档入口及其静态资源路由；业务接口继续使用相同的控制器和校验定义。
 
-`@Controller` 标记控制器，`@Route` 同时声明 HTTP 路由、请求校验及文档定义。默认应用在 `src/routes/index.ts` 中显式注册 `[HealthController, HomeController, TodoController]`；新增业务控制器必须加入注册列表，或通过 `createApp({ additionalControllers: [...] })` 传入。仅声明装饰器而未注册的类不会暴露为接口，也不会出现在文档中。
+`@Controller` 标记控制器，`@Route` 同时声明 HTTP 路由、请求校验及文档定义。默认应用在 `src/routes/index.ts` 中显式注册 `[HealthController, HomeController, TodoController, ValidationController]`；新增业务控制器必须加入注册列表，或通过 `createApp({ additionalControllers: [...] })` 传入。仅声明装饰器而未注册的类不会暴露为接口，也不会出现在文档中。
+
+应用统一拥有一个子容器，路由不另建 scope。先检查所有契约再实例化 Controller；关闭 HTTP 后调用 `disposeApp(app)` 幂等释放 DB、页面运行时和应用容器，不整体销毁父容器。可释放 provider 用 `async dispose()`，共享 singleton 应先在父容器构造；一般 `registerInstance` 值由调用方负责，DB/web 沿用传入即交由应用关闭的约定。详细限制见审计记录。
+
+GET 自动占用 HEAD；相同匹配模式的重复路由启动失败。声明 `request.params` 时字段必须与路径参数一致；未声明时保留原始 `ctx.params` 并自动补充文档参数。通配/可选组不能准确表示为单条 OpenAPI 路径，须拆为显式路由。
 
 下面是独立应用的组装示例。服务由成熟的 TSyringe 容器管理；每个构造参数均使用 `@inject(Token)`，避免依赖不同运行环境对自动类型元数据的支持。
 
@@ -453,7 +460,7 @@ E2E 覆盖以下完整链路：
 
 相同代码版本执行 `pnpm install --frozen-lockfile`、`pnpm build` 可重新生成工件。契约中的动态时间、端口等会规范化；原生报告保留实际耗时。各场景工件的 README 提供重跑说明。完整验收须同时满足构建退出码为 0、总体报告成功、各契约 `complete: true` 且所有断言通过。
 
-定向运行会覆盖原生 `report.json`，但不会刷新总体构建报告；各契约也可能仅含部分场景。编译失败时其他子目录可能保留历史证据，应以本次 `build-report.json` 和退出码为准，不能用旧工件宣称本次成功。
+定向运行会覆盖原生 `report.json`，但不会刷新总体构建报告；各契约也可能仅含部分场景。每次构建清理总体报告及验收清单管理的契约，其余截图/日志可能保留历史证据，应以本次 `build-report.json` 和退出码为准。正式交付会再核对输入、产物、报告和契约 SHA-256，定向覆盖或修改任一受管文件后必须重新完整构建。
 
 ## 🔧 开发说明
 

@@ -1,4 +1,5 @@
 import z from 'zod';
+import { parse } from 'path-to-regexp';
 
 import type { HttpMethod, RouteDefinition } from './decorators';
 
@@ -18,7 +19,14 @@ export class ApiDocumentation {
    * 类型不会混淆；转换失败直接中止应用启动，避免接口存在但契约悄悄缺失。
    */
   add(method: HttpMethod, path: string, definition: RouteDefinition) {
-    const documentPath = path.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, '{$1}');
+    const tokens = parse(path).tokens;
+    if (tokens.some((token) => token.type === 'group' || token.type === 'wildcard')) {
+      throw new Error(`${method.toUpperCase()} ${path} 的可选或通配路径无法表示为单条 OpenAPI 路径`);
+    }
+    const names = tokens.flatMap((token) => token.type === 'param' ? [token.name] : []);
+    const documentPath = tokens.map((token) =>
+      token.type === 'text' ? token.value : token.type === 'param' ? `{${token.name}}` : ''
+    ).join('');
     const pathItem = this.document.paths[documentPath] ?? {};
     if (pathItem[method]) {
       throw new Error(`重复路由: ${method.toUpperCase()} ${documentPath}`);
@@ -67,6 +75,12 @@ export class ApiDocumentation {
         throw new Error(`${method.toUpperCase()} ${path} 的 ${location} 必须声明为对象 schema`);
       }
       const required = (schema.required ?? []) as string[];
+      if (location === 'params') {
+        const declared = Object.keys(schema.properties as object);
+        if (names.length !== declared.length || names.some((name) => !declared.includes(name))) {
+          throw new Error(`${method.toUpperCase()} ${path} 的路径参数与 request.params 不一致`);
+        }
+      }
       for (const [name, property] of Object.entries(
         schema.properties as Record<string, JsonSchema>
       )) {
@@ -78,6 +92,10 @@ export class ApiDocumentation {
           ...(property.description ? { description: property.description } : {}),
         });
       }
+    }
+    // 未提供 params 校验的 Controller 仍可读取原始 ctx.params，但文档不能遗漏路径参数。
+    if (!request?.params) {
+      for (const name of names) parameters.push({ name, in: 'path', required: true, schema: { type: 'string' } });
     }
     if (parameters.length) operation.parameters = parameters;
     pathItem[method] = operation;

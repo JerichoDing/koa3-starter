@@ -83,6 +83,15 @@ class InjectedLoggingController {
         throw new AppError(1001, 'E2E_BUSINESS_ERROR');
       case 'primitive':
         throw 'E2E_PRIMITIVE_ERROR';
+      case 'http-hidden':
+        ctx.throw(403, 'E2E_HTTP_PRIVATE', { expose: false });
+        break;
+      case 'http-server':
+        ctx.throw(503, 'E2E_HTTP_DATABASE_PRIVATE');
+        break;
+      case 'http-public':
+        ctx.throw(422, 'E2E_HTTP_PUBLIC');
+        break;
       default:
         throw sharedError;
     }
@@ -275,6 +284,9 @@ describe('依赖注入与分级日志 E2E', () => {
             ['server', 'E2E_SERVER_ERROR', 500, 'E2E_SERVER_ERROR', 'error'],
             ['business', 'E2E_BUSINESS_ERROR', 1001, 'E2E_BUSINESS_ERROR', 'warn'],
             ['primitive', 'E2E_PRIMITIVE_ERROR', 500, 'Internal Server Error', 'error'],
+            ['http-hidden', 'E2E_HTTP_PRIVATE', 403, 'error', 'warn'],
+            ['http-server', 'E2E_HTTP_DATABASE_PRIVATE', 503, 'error', 'error'],
+            ['http-public', 'E2E_HTTP_PUBLIC', 422, 'E2E_HTTP_PUBLIC', 'warn'],
           ] as const) {
             const before = logger.entries.length;
             const response = await client.get(`/__logging/failure/${kind}`);

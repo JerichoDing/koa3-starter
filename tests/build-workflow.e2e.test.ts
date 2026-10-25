@@ -13,6 +13,8 @@ import { afterAll, describe, expect, it } from 'vitest';
  * 4. HTTP 契约断言失败被构建吞掉，退出码仍为零，或失败用例无法从报告定位。
  * 5. 临时项目加载了仓库完整测试，造成递归构建；子进程或监听端口未被回收。
  * 6. React 类型检查、浏览器或 SSR 构建失败却进入 E2E，或清空后端 dist。
+ * 7. skipped/todo/only 或空报告被当成完整通过；旧源码删除后 dist 仍可执行。
+ * 8. 测试源码类型错误不阻断构建，或工件缺失/损坏仍得到完整验收标记。
  *
  * 下列测试将真实 runner 复制到独立项目，复用已安装工具而不替换命令。
  * 小项目执行 TypeScript → tsc-alias → Vitest → 真实 TCP HTTP 请求的完整链路。
@@ -104,6 +106,11 @@ async function createFixture(workingDirectory: string, failAssertion: boolean) {
       path.join(projectRoot, 'scripts/build.mjs'),
       path.join(workingDirectory, 'scripts/build.mjs')
     ),
+    copyFile(path.join(projectRoot, 'scripts/evidence.mjs'), path.join(workingDirectory, 'scripts/evidence.mjs')),
+    copyFile(path.join(projectRoot, 'scripts/package.mjs'), path.join(workingDirectory, 'scripts/package.mjs')),
+    writeFile(path.join(workingDirectory, 'tests/acceptance.json'), JSON.stringify({
+      ids: ['PROBE-001'], contracts: ['probe-contract.json'],
+    })),
     writeFile(
       path.join(workingDirectory, 'package.json'),
       JSON.stringify({ private: true, type: 'commonjs' })
@@ -130,6 +137,11 @@ async function createFixture(workingDirectory: string, failAssertion: boolean) {
       path.join(workingDirectory, 'tsconfig.web.json'),
       JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', jsx: 'react-jsx', strict: true, skipLibCheck: true, noEmit: true }, include: ['web/**/*'] })
     ),
+    writeFile(path.join(workingDirectory, 'tsconfig.tests.json'), JSON.stringify({
+      compilerOptions: { target: 'ES2022', module: 'Node16', moduleResolution: 'Node16', strict: true, skipLibCheck: true, noEmit: true },
+      include: ['tests/**/*.ts'],
+    })),
+    writeFile(path.join(workingDirectory, 'tests/types.ts'), 'export const checked: number = 1;\n'),
     writeFile(path.join(workingDirectory, 'web/client.tsx'), "import { createRoot } from 'react-dom/client'; createRoot(document.getElementById('root')!).render(<p>构建验收</p>);\n"),
     writeFile(path.join(workingDirectory, 'web/server.tsx'), "import { renderToString } from 'react-dom/server'; export const render = () => renderToString(<p>构建验收</p>);\n"),
     writeFile(path.join(workingDirectory, 'vite.config.mts'), `
@@ -199,6 +211,7 @@ const { createHttpServer } = require('../dist/server.js');
 it('PROBE-001 编译后 HTTP 数字转换、原始字段和非法输入', async () => {
   const server = createHttpServer();
   const exchanges = [];
+  let passed = false;
   try {
     await new Promise((resolve, reject) => {
       server.once('error', reject);
@@ -221,9 +234,11 @@ it('PROBE-001 编译后 HTTP 数字转换、原始字段和非法输入', async 
         body: { age: ${failAssertion ? '999' : '23'}, ids: [1, 0, 3] } },
     });
     expect(exchanges[1]).toMatchObject({ status: 400, response: { code: 400 } });
+    passed = true;
   } finally {
     try {
       await writeFile('artifacts/e2e/probe-exchanges.json', JSON.stringify(exchanges, null, 2));
+      await writeFile('artifacts/e2e/probe-contract.json', JSON.stringify({ complete: true, results: [{ id: 'PROBE-001', passed }] }));
     } finally {
       server.closeAllConnections();
       if (server.listening) {
@@ -337,8 +352,8 @@ async function withFixture(failAssertion: boolean, run: (directory: string) => P
 afterAll(async () => {
   await mkdir(artifactDirectory, { recursive: true });
   const artifact = {
-    complete: results.length === 4,
-    passed: results.length === 4 && results.every((result) => result.passed),
+    complete: results.length === 9,
+    passed: results.length === 9 && results.every((result) => result.passed),
     results,
     commands: ['node scripts/build.mjs'],
     processes,
@@ -355,7 +370,7 @@ afterAll(async () => {
       `定向重跑：\`${replay}\`。完整验收：\`pnpm build\`。`,
       '',
       '`workflow-contract.json` 记录用例结果、子构建命令、标准化输出、构建报告和实际 HTTP 请求响应。',
-      '完整性以 complete 为准；passed 表示全部四个预期行为均验证通过。',
+      '完整性以 complete 为准；passed 表示全部九个预期行为均验证通过。',
       'FLOW-002 故意引入类型错误；FLOW-003 故意引入 HTTP 契约断言错误。它们的子构建应返回失败。',
       '每次运行重新创建临时项目，执行真实 TypeScript、tsc-alias、Vitest 和 TCP HTTP 请求，随后清理。',
       '临时项目只软链已安装的 node_modules，不加载本仓库完整测试，也不依赖本地 .env。',
@@ -467,5 +482,82 @@ describe('构建与 E2E 报告工作流', () => {
         expect(evidence.exchanges).toBeNull();
       });
     }
+  });
+
+  scenario('FLOW-005', '真实成功 HTTP 用例不能掩盖 skipped、todo 或 focused 用例', async () => {
+    for (const mode of ['skip', 'todo', 'only']) {
+      await withFixture(false, async (directory) => {
+        await writeFile(path.join(directory, 'tests/incomplete.test.mjs'),
+          `import { it, expect } from 'vitest'; it.${mode}('PROBE-002 incomplete', () => expect(true).toBe(true));\n`);
+        const { evidence } = await runBuild(`FLOW-005-${mode}`, directory);
+        expect(evidence.exitCode).not.toBe(0);
+        expect(evidence.buildReport).toMatchObject({ status: 'failed', phase: 'e2e', e2e: 'failed' });
+      });
+    }
+  });
+
+  scenario('FLOW-006', '删除源码后重建不能遗留可执行旧文件且迁移保持原样', async () => {
+    await withFixture(false, async (directory) => {
+      await mkdir(path.join(directory, 'drizzle'));
+      await writeFile(path.join(directory, 'drizzle/keep.sql'), 'SELECT 1;\n');
+      await writeFile(path.join(directory, 'src/removed.ts'), 'export const removed = true;\n');
+      expect((await runBuild('FLOW-006-before', directory)).evidence.exitCode).toBe(0);
+      expect(await optionalFile(path.join(directory, 'dist/removed.js'))).not.toBeNull();
+      await rm(path.join(directory, 'src/removed.ts'));
+      expect((await runBuild('FLOW-006-after', directory)).evidence.exitCode).toBe(0);
+      expect(await optionalFile(path.join(directory, 'dist/removed.js'))).toBeNull();
+      expect(await readFile(path.join(directory, 'drizzle/keep.sql'), 'utf8')).toBe('SELECT 1;\n');
+    });
+  });
+
+  scenario('FLOW-007', '测试类型错误在执行 E2E 前阻断，不能复用上次通过报告', async () => {
+    await withFixture(false, async (directory) => {
+      await writeFile(path.join(directory, 'tests/types.ts'), "export const checked: number = 'invalid';\n");
+      await writeFile(path.join(directory, 'artifacts/e2e/report.json'), '{"success":true}');
+      const { evidence, report } = await runBuild('FLOW-007', directory);
+      expect(evidence.exitCode).not.toBe(0);
+      expect(evidence.buildReport).toMatchObject({ status: 'failed', phase: 'test-types', e2e: 'not_run' });
+      expect(report).toBeNull();
+      expect(evidence.stdout + evidence.stderr).toContain('E2E 未执行');
+    });
+  });
+
+  scenario('FLOW-008', '真实 HTTP 通过也必须拒绝缺失、损坏或不完整的契约工件', async () => {
+    for (const content of [null, 'not-json', '{"complete":false,"results":[]}']) {
+      await withFixture(false, async (directory) => {
+        await writeFile(path.join(directory, 'tests/acceptance.json'), JSON.stringify({
+          ids: ['PROBE-001'], contracts: ['required-contract.json'],
+        }));
+        const test = path.join(directory, 'tests/http.test.mjs');
+        const source = await readFile(test, 'utf8');
+        await writeFile(test, source + (content === null ? '' :
+          `\nimport { afterAll } from 'vitest'; afterAll(() => writeFile('artifacts/e2e/required-contract.json', ${JSON.stringify(content)}));\n`));
+        const { evidence } = await runBuild('FLOW-008', directory);
+        expect(evidence.exitCode).not.toBe(0);
+        expect(evidence.buildReport).toMatchObject({ status: 'failed', e2e: 'failed' });
+      });
+    }
+  });
+
+  scenario('FLOW-009', '完整通过后改动源码、产物或原生报告必须拒绝交付', async () => {
+    await withFixture(false, async (directory) => {
+      expect((await runBuild('FLOW-009', directory)).evidence.exitCode).toBe(0);
+      for (const relative of ['src/transform.ts', 'dist/transform.js', 'artifacts/e2e/report.json']) {
+        const file = path.join(directory, relative);
+        const original = await readFile(file, 'utf8');
+        try {
+          await writeFile(file, original + '\n ');
+          const result = await new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
+            const child = spawn(process.execPath, ['scripts/package.mjs'], { cwd: directory });
+            let stderr = '';
+            child.stderr.on('data', (data) => { stderr += data.toString(); });
+            child.once('error', reject);
+            child.once('close', (code) => resolve({ code, stderr }));
+          });
+          expect(result.code).toBe(1);
+          expect(result.stderr).toContain('交付被拒绝');
+        } finally { await writeFile(file, original); }
+      }
+    });
   });
 });

@@ -113,7 +113,7 @@ async function withEnvironment(
   environment: Record<string, string | undefined>,
   run: (url: string) => Promise<void>
 ) {
-  const env = { ...process.env, JWT_SECRET: 'e2e-only-not-a-production-secret', ...environment };
+  const env: NodeJS.ProcessEnv = { ...process.env, JWT_SECRET: 'e2e-only-not-a-production-secret', ...environment };
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
   const workingDirectory = await mkdtemp(path.join(tmpdir(), 'koa-docs-e2e-'));
   // 转译器先在项目目录完成加载，再切换到空目录，避免 dotenv 读取开发者的本地配置。
@@ -473,6 +473,39 @@ describe('接口文档、注入与校验 E2E', () => {
       });
     }
   });
+
+  scenario('DOC-007 自动 HEAD 冲突与参数错配在两种文档开关下拒绝，正常方法与转换不变', async () => {
+    const responses = { 200: { description: 'probe', schema: z.string() } };
+    @Controller('')
+    class HiddenHead {
+      @Route('head', '/health', { summary: 'hidden HEAD', responses })
+      handle(ctx: Context) { ctx.body = 'unreachable'; }
+    }
+    @Controller('/__mismatch')
+    class MismatchedParams {
+      @Route('get', '/:id', {
+        summary: 'mismatched parameter', responses,
+        request: z.object({ params: z.object({ otherId: z.string() }) }),
+      })
+      handle(ctx: Context) { ctx.body = 'unreachable'; }
+    }
+    for (const docsEnabled of [true, false]) {
+      expect(() => createApp({ docsEnabled, additionalControllers: [HiddenHead] })).toThrow(/重复|HEAD/);
+      expect(() => createApp({ docsEnabled, additionalControllers: [MismatchedParams] })).toThrow(/params|参数/);
+      const fixture = createApp({ docsEnabled });
+      try {
+        const http = request(fixture.callback());
+        const head = await http.head('/health');
+        const options = await http.options('/health');
+        const transformed = await http.post('/validate').send({ username: 'alice', ids: '1,,3' });
+        expect(head.status).toBe(200);
+        expect(head.text).toBeUndefined();
+        expect(options.headers.allow).toBe('HEAD, GET');
+        expect(transformed.body.data.body).toEqual({ username: 'alice', age: 1, ids: [1, 0, 3] });
+        exchanges.push({ scenario: 'DOC-007', docsEnabled, head: head.status, allow: options.headers.allow, transformed: transformed.body });
+      } finally { await disposeApp(fixture); }
+    }
+  });
 });
 
 afterAll(async () => {
@@ -486,7 +519,7 @@ afterAll(async () => {
   await writeFile(
     path.join(artifactDirectory, 'http-contract.json'),
     JSON.stringify(
-      { command: 'pnpm test', complete: results.length === 6, results, exchanges },
+      { command: 'pnpm test', complete: results.length === 7, results, exchanges },
       null,
       2
     ) + '\n'
